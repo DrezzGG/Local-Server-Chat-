@@ -1,14 +1,22 @@
 
-name: Build APK
+name: Build Drezz Local Server Chat
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -19,7 +27,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -30,11 +38,125 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      - name: Build debug APK
+      - name: Check signing bundle
+        id: signing
+        env:
+          SIGNING_BUNDLE_B64: ${{ secrets.SIGNING_BUNDLE_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+
+          if [ -z "${SIGNING_BUNDLE_B64:-}" ]; then
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secret belum tersedia. Menggunakan debug build."
+            exit 0
+          fi
+
+          python3 - "$RUNNER_TEMP/release.p12" "$GITHUB_ENV" <<'PY'
+          import base64, hashlib, json, os, re, sys
+
+          encoded = os.environ["SIGNING_BUNDLE_B64"]
+
+          if len(encoded) > 45000:
+              raise SystemExit("Signing bundle terlalu besar.")
+
+          try:
+              raw = base64.b64decode(encoded, validate=True)
+              data = json.loads(raw)
+          except Exception:
+              raise SystemExit("Signing bundle tidak valid.")
+
+          required = {
+              "format", "alias", "store_password",
+              "keystore_b64", "sha256"
+          }
+
+          if not isinstance(data, dict) or set(data) != required:
+              raise SystemExit("Struktur signing bundle tidak sesuai.")
+
+          if data["format"] != "DREZZ_SIGNING_BUNDLE_V1":
+              raise SystemExit("Versi signing bundle tidak dikenal.")
+
+          if data["alias"] != "drezz":
+              raise SystemExit("Alias keystore tidak sesuai.")
+
+          if not isinstance(data["store_password"], str) or not data["store_password"]:
+              raise SystemExit("Password keystore tidak valid.")
+
+          try:
+              keystore = base64.b64decode(data["keystore_b64"], validate=True)
+          except Exception:
+              raise SystemExit("Isi keystore tidak valid.")
+
+          if len(keystore) < 100:
+              raise SystemExit("Ukuran keystore tidak valid.")
+
+          if not re.fullmatch(r"[0-9A-Fa-f:]{64,95}", data["sha256"]):
+              raise SystemExit("Fingerprint tidak valid.")
+
+          with open(sys.argv[1], "wb") as f:
+              f.write(keystore)
+
+          os.chmod(sys.argv[1], 0o600)
+
+          with open(sys.argv[2], "a", encoding="utf-8") as f:
+              f.write("SIGNING_STORE_FILE=" + sys.argv[1] + "\n")
+              f.write("SIGNING_KEY_ALIAS=" + data["alias"] + "\n")
+              f.write("SIGNING_STORE_PASSWORD=" + data["store_password"] + "\n")
+              f.write("SIGNING_KEY_PASSWORD=" + data["store_password"] + "\n")
+              f.write("SIGNING_EXPECTED_SHA256=" + data["sha256"] + "\n")
+          PY
+
+          LIST="$(keytool -list -v \
+            -keystore "$RUNNER_TEMP/release.p12" \
+            -storetype PKCS12 \
+            -alias drezz \
+            -storepass "$(python3 -c 'import base64,json,os; print(json.loads(base64.b64decode(os.environ["SIGNING_BUNDLE_B64"]))["store_password"])')")"
+
+          printf '%s\n' "$LIST" | grep -q 'PrivateKeyEntry' || {
+            echo "::error::Keystore tidak memiliki private key."
+            exit 1
+          }
+
+          ACTUAL_FP="$(printf '%s\n' "$LIST" |
+            sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' |
+            head -n 1)"
+
+          NORMAL_EXPECTED="$(printf '%s' "$SIGNING_EXPECTED_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          NORMAL_ACTUAL="$(printf '%s' "$ACTUAL_FP" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          [ -n "$ACTUAL_FP" ] && [ "$NORMAL_EXPECTED" = "$NORMAL_ACTUAL" ] || {
+            echo "::error::Fingerprint signing tidak cocok."
+            exit 1
+          }
+
+          echo "available=true" >> "$GITHUB_OUTPUT"
+          echo "Signing bundle valid. Fingerprint cocok."
+
+      - name: Build signed release APK
+        if: steps.signing.outputs.available == 'true'
+        working-directory: android
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+        run: gradle assembleRelease --stacktrace
+
+      - name: Build debug APK fallback
+        if: steps.signing.outputs.available != 'true'
         working-directory: android
         run: gradle assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Upload release APK
+        if: steps.signing.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Drezz-Local-Server-Chat-release
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload debug APK
+        if: steps.signing.outputs.available != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Drezz-Local-Server-Chat-debug
