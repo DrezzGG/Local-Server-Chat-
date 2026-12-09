@@ -10,18 +10,6 @@ def signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
 def signingKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
 
 def hasReleaseSigning =
-
-plugins {
-    id 'com.android.application'
-    id 'com.chaquo.python'
-}
-
-def signingStoreFile = System.getenv("SIGNING_STORE_FILE")
-def signingStorePassword = System.getenv("SIGNING_STORE_PASSWORD")
-def signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
-def signingKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-
-def hasReleaseSigning =
     signingStoreFile &&
     signingStorePassword &&
     signingKeyAlias &&
@@ -79,38 +67,6 @@ chaquopy {
         version = "3.11"
         buildPython("python3.11")
 
-        pip {
-            install "flask"
-        }
-    }
-}
-
-        release {
-            minifyEnabled false
-
-            if (hasReleaseSigning) {
-                signingConfig signingConfigs.release
-            }
-        }
-    }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
-}
-
-chaquopy {
-    defaultConfig {
-        version = "3.11"
-        buildPython("python3.11")
-
-        pip {
-            install "flask"
-        }
-    }
-}
-       buildPython("python3.11")
         pip {
             install "flask"
         }
