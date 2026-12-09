@@ -1,5 +1,89 @@
 
 plugins {
-    id 'com.android.application' version '8.13.0' apply false
-    id 'com.chaquo.python' version '17.2.0' apply false
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+def signingStoreFile = System.getenv("SIGNING_STORE_FILE")
+def signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+def signingStorePassword = System.getenv("SIGNING_STORE_PASSWORD")
+def signingKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+
+def signingValues = [
+    signingStoreFile,
+    signingKeyAlias,
+    signingStorePassword,
+    signingKeyPassword
+]
+
+def hasAnySigningValue = signingValues.any { it != null && !it.isEmpty() }
+def hasCompleteSigning = signingValues.every { it != null && !it.isEmpty() }
+
+if (hasAnySigningValue && !hasCompleteSigning) {
+    throw new GradleException("Konfigurasi signing tidak lengkap.")
+}
+
+if (hasCompleteSigning && !file(signingStoreFile).exists()) {
+    throw new GradleException("File keystore tidak ditemukan.")
+}
+
+def releaseVersionCode = System.getenv("VERSION_CODE") ?: "1"
+
+android {
+    namespace 'com.drezz.localserverchat'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.drezz.localserverchat"
+        minSdk 26
+        targetSdk 28
+
+        versionCode releaseVersionCode.toInteger()
+        versionName "0.2.0"
+
+        ndk {
+            abiFilters "armeabi-v7a", "arm64-v8a"
+        }
+    }
+
+    signingConfigs {
+        if (hasCompleteSigning) {
+            release {
+                storeFile file(signingStoreFile)
+                storeType "PKCS12"
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+        }
+
+        release {
+            minifyEnabled false
+
+            if (hasCompleteSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        buildPython("python3.11")
+
+        pip {
+            install "flask"
+        }
+    }
 }
