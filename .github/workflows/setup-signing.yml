@@ -1,18 +1,8 @@
 
-name: Restore signing keystore
+name: Setup signing (sekali jalan)
 
 on:
   workflow_dispatch:
-    inputs:
-      backup_blob:
-        description: "Encrypted DRZKS2 backup blob"
-        required: true
-        type: string
-      dry_run:
-        description: "Only verify backup; do not change repository secret"
-        required: true
-        type: boolean
-        default: true
 
 permissions: {}
 
@@ -21,7 +11,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  restore:
+  setup:
     if: >-
       github.repository == 'DrezzGG/Local-Server-Chat-' &&
       github.repository_owner == 'DrezzGG' &&
@@ -29,7 +19,7 @@ jobs:
       github.ref == 'refs/heads/main'
 
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     env:
       REPO: ${{ github.repository }}
@@ -37,12 +27,10 @@ jobs:
       GH_PROMPT_DISABLED: "1"
 
     steps:
-      - name: Validate and restore backup
+      - name: Generate permanent signing key
         env:
           GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           BACKUP_PASSPHRASE: ${{ secrets.KEYSTORE_BACKUP_PASSPHRASE }}
-          BACKUP_BLOB: ${{ inputs.backup_blob }}
-          DRY_RUN: ${{ inputs.dry_run }}
         shell: bash
         run: |
           set -euo pipefail
@@ -67,197 +55,45 @@ jobs:
           }
 
           [ "${#BACKUP_PASSPHRASE}" -ge 24 ] || {
-            echo "::error::Passphrase terlalu pendek."
+            echo "::error::Passphrase minimal 24 karakter."
             exit 1
           }
 
-          [ -n "${BACKUP_BLOB:-}" ] || {
-            echo "::error::Backup blob kosong."
-            exit 1
-          }
+          SECRET_NAMES="$(gh api "repos/$REPO/actions/secrets" \
+            --paginate --jq '.secrets[].name')"
 
-          WORK="$(mktemp -d "$RUNNER_TEMP/restore.XXXXXXXX")"
+          if printf '%s\n' "$SECRET_NAMES" |
+            grep -Fxq 'SIGNING_BUNDLE_B64'; then
+            echo "::error::SIGNING_BUNDLE_B64 sudah ada. Setup dibatalkan."
+            exit 1
+          fi
+
+          WORK="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")"
           trap 'rm -rf "$WORK"' EXIT
 
-          printf '%s' "$BACKUP_BLOB" |
-            tr -d '[:space:]' > "$WORK/blob"
-
-          SIZE="$(wc -c < "$WORK/blob")"
-
-          [ "$SIZE" -le 60000 ] || {
-            echo "::error::Backup terlalu besar."
-            exit 1
-          }
-
-          # Strictly parse DRZKS2 format.
-          python3 - "$WORK/blob" "$WORK/salt" "$WORK/mac" <<'PY'
-          import base64
-          import re
-          import sys
-
-          raw = open(sys.argv[1], "rt", encoding="ascii").read()
-          parts = raw.split(".")
-
-          if len(parts) != 4 or parts[0] != "DRZKS2":
-              raise SystemExit("Format backup tidak valid.")
-
-          _, salt, ciphertext, mac = parts
-
-          if not re.fullmatch(r"[0-9a-f]{32}", salt):
-              raise SystemExit("Salt tidak valid.")
-
-          if not re.fullmatch(r"[0-9a-f]{64}", mac):
-              raise SystemExit("MAC tidak valid.")
-
-          if not ciphertext or len(ciphertext) > 55000:
-              raise SystemExit("Ciphertext tidak valid.")
-
-          try:
-              decoded = base64.b64decode(ciphertext, validate=True)
-          except Exception:
-              raise SystemExit("Base64 ciphertext tidak valid.")
-
-          if len(decoded) < 32 or decoded[:8] != b"Salted__":
-              raise SystemExit("Header ciphertext tidak valid.")
-
-          with open(sys.argv[2], "w") as f:
-              f.write(salt)
-
-          with open(sys.argv[3], "w") as f:
-              f.write(mac)
-
-          with open(sys.argv[1] + ".cipher", "wb") as f:
-              f.write(decoded)
-          PY
-
-          SALT="$(cat "$WORK/salt")"
-          MAC="$(cat "$WORK/mac")"
-
-          # Authenticate before decryption.
-          python3 - "$SALT" "$WORK/blob.cipher" "$MAC" <<'PY'
-          import hashlib
-          import hmac
-          import os
-          import sys
-
-          password = os.environ["BACKUP_PASSPHRASE"].encode()
-          salt = bytes.fromhex(sys.argv[1])
-
-          with open(sys.argv[2], "rb") as f:
-              ciphertext = f.read()
-
-          key = hashlib.pbkdf2_hmac(
-              "sha256",
-              password,
-              b"DRZKS2-mac|" + salt,
-              600000,
-              32
-          )
-
-          expected = hmac.new(
-              key,
-              b"DRZKS2|" + salt + b"|" + ciphertext,
-              hashlib.sha256
-          ).hexdigest()
-
-          if not hmac.compare_digest(expected, sys.argv[3]):
-              raise SystemExit("MAC tidak cocok. Backup ditolak.")
-          PY
-
-          # Decrypt only after successful authentication.
-          openssl enc -d -aes-256-cbc \
-            -pbkdf2 -iter 600000 -md sha256 \
-            -pass env:BACKUP_PASSPHRASE \
-            -in "$WORK/blob.cipher" \
-            -out "$WORK/payload.txt"
-
-          # Validate payload and extract keystore.
-          python3 - "$WORK/payload.txt" "$WORK/keystore.p12" "$WORK/meta.json" <<'PY'
-          import base64
-          import json
-          import re
-          import sys
-
-          lines = open(
-              sys.argv[1], encoding="utf-8"
-          ).read().splitlines()
-
-          if len(lines) != 5 or lines[0] != "DRZ-KS-V2":
-              raise SystemExit("Struktur payload tidak valid.")
-
-          fields = {}
-
-          for line in lines[1:]:
-              if "=" not in line:
-                  raise SystemExit("Field payload rusak.")
-
-              key, value = line.split("=", 1)
-
-              if key in fields:
-                  raise SystemExit("Field duplikat.")
-
-              fields[key] = value
-
-          required = {
-              "alias",
-              "password",
-              "sha256",
-              "keystore_b64"
-          }
-
-          if set(fields) != required:
-              raise SystemExit("Field payload tidak lengkap.")
-
-          if fields["alias"] != "drezz":
-              raise SystemExit("Alias tidak sesuai.")
-
-          if not re.fullmatch(
-              r"[0-9A-Fa-f:]{64,95}",
-              fields["sha256"]
-          ):
-              raise SystemExit("Fingerprint tidak valid.")
-
-          if not fields["password"]:
-              raise SystemExit("Password keystore kosong.")
-
-          try:
-              keystore = base64.b64decode(
-                  fields["keystore_b64"],
-                  validate=True
-              )
-          except Exception:
-              raise SystemExit("Keystore Base64 tidak valid.")
-
-          if len(keystore) < 100:
-              raise SystemExit("Keystore terlalu kecil.")
-
-          with open(sys.argv[2], "wb") as f:
-              f.write(keystore)
-
-          with open(sys.argv[3], "w") as f:
-              json.dump({
-                  "alias": fields["alias"],
-                  "password": fields["password"],
-                  "sha256": fields["sha256"]
-              }, f)
-          PY
-
-          ALIAS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["alias"])' "$WORK/meta.json")"
-
-          KS_PASS="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["password"])' "$WORK/meta.json")"
-
-          EXPECTED_FP="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$WORK/meta.json")"
-
-          # Mask password before using it in later commands.
+          KS_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(36))')"
           echo "::add-mask::$KS_PASS"
-
           export KS_PASS
 
-          # Verify PKCS12 private key.
-          LIST="$(keytool -list -v \
-            -keystore "$WORK/keystore.p12" \
+          # Generate permanent PKCS12 keystore.
+          keytool -genkeypair \
+            -keystore "$WORK/release.p12" \
             -storetype PKCS12 \
-            -alias "$ALIAS" \
+            -alias drezz \
+            -keyalg RSA \
+            -keysize 2048 \
+            -sigalg SHA256withRSA \
+            -validity 10000 \
+            -dname "CN=Drezz Local Server Chat, OU=Android, O=Drezz, C=ID" \
+            -storepass:env KS_PASS \
+            -keypass:env KS_PASS
+
+          chmod 600 "$WORK/release.p12"
+
+          LIST="$(keytool -list -v \
+            -keystore "$WORK/release.p12" \
+            -storetype PKCS12 \
+            -alias drezz \
             -storepass:env KS_PASS)"
 
           printf '%s\n' "$LIST" | grep -q 'PrivateKeyEntry' || {
@@ -265,38 +101,30 @@ jobs:
             exit 1
           }
 
-          ACTUAL_FP="$(printf '%s\n' "$LIST" |
+          FP="$(printf '%s\n' "$LIST" |
             sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' |
             head -n 1)"
 
-          NORMAL_EXPECTED="$(printf '%s' "$EXPECTED_FP" |
-            tr -d ':' | tr '[:lower:]' '[:upper:]')"
-
-          NORMAL_ACTUAL="$(printf '%s' "$ACTUAL_FP" |
-            tr -d ':' | tr '[:lower:]' '[:upper:]')"
-
-          [ -n "$ACTUAL_FP" ] &&
-          [ "$NORMAL_EXPECTED" = "$NORMAL_ACTUAL" ] || {
-            echo "::error::Fingerprint tidak cocok."
+          [ -n "$FP" ] || {
+            echo "::error::Fingerprint tidak ditemukan."
             exit 1
           }
 
-          # Rebuild the one-secret JSON bundle.
-          KS_B64="$(base64 -w0 "$WORK/keystore.p12")"
+          export FP
 
-          export ALIAS KS_PASS KS_B64 ACTUAL_FP
+          KS_B64="$(base64 -w0 "$WORK/release.p12")"
+          export KS_B64
 
+          # Create signing bundle.
           python3 - "$WORK/bundle.json" <<'PY'
-          import json
-          import os
-          import sys
+          import json, os, sys
 
           data = {
               "format": "DREZZ_SIGNING_BUNDLE_V1",
-              "alias": os.environ["ALIAS"],
+              "alias": "drezz",
               "store_password": os.environ["KS_PASS"],
               "keystore_b64": os.environ["KS_B64"],
-              "sha256": os.environ["ACTUAL_FP"]
+              "sha256": os.environ["FP"]
           }
 
           with open(sys.argv[1], "w") as f:
@@ -305,32 +133,106 @@ jobs:
 
           base64 -w0 "$WORK/bundle.json" > "$WORK/bundle.b64"
 
-          BUNDLE_SIZE="$(wc -c < "$WORK/bundle.b64")"
-
-          [ "$BUNDLE_SIZE" -le 45000 ] || {
-            echo "::error::Bundle melebihi batas aman."
+          [ "$(wc -c < "$WORK/bundle.b64")" -le 45000 ] || {
+            echo "::error::Signing bundle terlalu besar."
             exit 1
           }
 
-          echo "Backup valid."
-          echo "Fingerprint cocok: $ACTUAL_FP"
+          # Create encrypted backup payload.
+          python3 - "$WORK/payload.txt" <<'PY'
+          import base64, os, sys
 
-          if [ "$DRY_RUN" = "true" ]; then
-            echo "Dry-run aktif. Secret tidak diubah."
-            exit 0
-          fi
+          lines = [
+              "DRZ-KS-V2",
+              "alias=drezz",
+              "password=" + os.environ["KS_PASS"],
+              "sha256=" + os.environ["FP"],
+              "keystore_b64=" + os.environ["KS_B64"]
+          ]
 
-          # Restore repository secret.
+          with open(sys.argv[1], "w") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+          # Encrypt backup using AES-256-CBC and PBKDF2.
+          openssl enc -aes-256-cbc -salt \
+            -pbkdf2 -iter 600000 -md sha256 \
+            -pass env:BACKUP_PASSPHRASE \
+            -in "$WORK/payload.txt" \
+            -out "$WORK/backup.enc"
+
+          # Build authenticated DRZKS2 backup blob.
+          python3 - "$WORK/backup.enc" "$WORK/backup.blob" <<'PY'
+          import base64, hashlib, hmac, os, sys
+
+          data = open(sys.argv[1], "rb").read()
+
+          if len(data) < 32 or data[:8] != b"Salted__":
+              raise SystemExit("Ciphertext tidak valid.")
+
+          salt = data[8:16]
+
+          key = hashlib.pbkdf2_hmac(
+              "sha256",
+              os.environ["BACKUP_PASSPHRASE"].encode(),
+              b"DRZKS2-mac|" + salt,
+              600000,
+              32
+          )
+
+          mac = hmac.new(
+              key,
+              b"DRZKS2|" + salt + b"|" + data,
+              hashlib.sha256
+          ).hexdigest()
+
+          blob = (
+              "DRZKS2."
+              + salt.hex()
+              + "."
+              + base64.b64encode(data).decode()
+              + "."
+              + mac
+          )
+
+          if len(blob) > 60000:
+              raise SystemExit("Backup blob terlalu besar.")
+
+          with open(sys.argv[2], "w") as f:
+              f.write(blob)
+          PY
+
+          # Store the signing bundle as a repository secret.
           gh secret set SIGNING_BUNDLE_B64 \
             --repo "$REPO" < "$WORK/bundle.b64"
 
-          names="$(gh api "repos/$REPO/actions/secrets" \
+          SECRET_NAMES="$(gh api "repos/$REPO/actions/secrets" \
             --paginate --jq '.secrets[].name')"
 
-          printf '%s\n' "$names" |
+          printf '%s\n' "$SECRET_NAMES" |
             grep -Fxq 'SIGNING_BUNDLE_B64' || {
-              echo "::error::Secret tidak terdeteksi."
+              echo "::error::Secret signing bundle gagal dibuat."
               exit 1
             }
 
-          echo "Pemulihan secret selesai."
+          # Expose only encrypted backup and public fingerprint.
+          {
+            echo "## Signing setup berhasil"
+            echo
+            echo "Fingerprint SHA-256:"
+            echo '```'
+            echo "$FP"
+            echo '```'
+            echo
+            echo "Simpan backup terenkripsi berikut di dua tempat aman:"
+            echo
+            echo '```text'
+            cat "$WORK/backup.blob"
+            echo
+            echo '```'
+            echo
+            echo "Passphrase backup tidak disertakan."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "Signing bundle berhasil dibuat."
+          echo "Backup terenkripsi tersedia di workflow summary."
