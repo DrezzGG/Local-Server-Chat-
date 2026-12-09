@@ -1,0 +1,262 @@
+
+name: Setup signing (sekali jalan)
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: signing-secrets
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    if: >-
+      github.repository == 'DrezzGG/Local-Server-Chat-' &&
+      github.repository_owner == 'DrezzGG' &&
+      github.actor == 'DrezzGG' &&
+      github.ref == 'refs/heads/main'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      REPO: ${{ github.repository }}
+      GH_NO_UPDATE_NOTIFIER: "1"
+      GH_PROMPT_DISABLED: "1"
+
+    steps:
+      - name: Preflight
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          BACKUP_PASSPHRASE: ${{ secrets.KEYSTORE_BACKUP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+
+          for tool in gh keytool openssl python3 base64; do
+            command -v "$tool" >/dev/null || {
+              echo "::error::Tool tidak ditemukan: $tool"
+              exit 1
+            }
+          done
+
+          [ -n "${GH_TOKEN:-}" ] || {
+            echo "::error::ADMIN_TOKEN belum tersedia."
+            exit 1
+          }
+
+          [ -n "${BACKUP_PASSPHRASE:-}" ] || {
+            echo "::error::KEYSTORE_BACKUP_PASSPHRASE belum tersedia."
+            exit 1
+          }
+
+          [ "${#BACKUP_PASSPHRASE}" -ge 24 ] || {
+            echo "::error::Passphrase minimal 24 karakter."
+            exit 1
+          }
+
+          names="$(gh api "repos/$REPO/actions/secrets" \
+            --paginate --jq '.secrets[].name')"
+
+          if printf '%s\n' "$names" | grep -Fxq 'SIGNING_BUNDLE_B64'; then
+            echo "::error::SIGNING_BUNDLE_B64 sudah ada. Tidak akan ditimpa."
+            exit 1
+          fi
+
+          echo "Preflight berhasil."
+
+      - name: Generate signing bundle and encrypted backup
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          BACKUP_PASSPHRASE: ${{ secrets.KEYSTORE_BACKUP_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+
+          WORK="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXXXX")"
+          trap 'rm -rf "$WORK"' EXIT
+
+          ALIAS="drezz"
+          KS_PASS="$(openssl rand -hex 24)"
+          export KS_PASS ALIAS
+
+          # Generate PKCS12 keystore.
+          keytool -genkeypair \
+            -keystore "$WORK/release.p12" \
+            -storetype PKCS12 \
+            -alias "$ALIAS" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -sigalg SHA256withRSA \
+            -validity 10000 \
+            -dname "CN=Drezz Local Server-Chat, O=Drezz, C=ID" \
+            -storepass:env KS_PASS \
+            -keypass:env KS_PASS
+
+          # Verify private key and read public certificate fingerprint.
+          LIST="$(keytool -list -v \
+            -keystore "$WORK/release.p12" \
+            -storetype PKCS12 \
+            -alias "$ALIAS" \
+            -storepass:env KS_PASS)"
+
+          printf '%s\n' "$LIST" | grep -q 'PrivateKeyEntry' || {
+            echo "::error::Private key tidak ditemukan."
+            exit 1
+          }
+
+          FP="$(printf '%s\n' "$LIST" |
+            sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' |
+            head -n 1)"
+
+          [ -n "$FP" ] || {
+            echo "::error::Fingerprint tidak terbaca."
+            exit 1
+          }
+
+          # Create compact JSON bundle.
+          KS_B64="$(base64 -w0 "$WORK/release.p12")"
+          export KS_B64 FP
+
+          python3 - "$WORK/bundle.json" <<'PY'
+          import json, os, sys
+
+          data = {
+              "format": "DREZZ_SIGNING_BUNDLE_V1",
+              "alias": os.environ["ALIAS"],
+              "store_password": os.environ["KS_PASS"],
+              "keystore_b64": os.environ["KS_B64"],
+              "sha256": os.environ["FP"]
+          }
+
+          with open(sys.argv[1], "w", encoding="utf-8") as f:
+              json.dump(data, f, separators=(",", ":"))
+          PY
+
+          base64 -w0 "$WORK/bundle.json" |
+            tr -d '\n' > "$WORK/bundle.b64"
+
+          SIZE="$(wc -c < "$WORK/bundle.b64")"
+
+          [ "$SIZE" -le 45000 ] || {
+            echo "::error::Bundle melebihi batas aman 45 KB."
+            exit 1
+          }
+
+          # Create encrypted backup payload.
+          {
+            echo "DRZ-KS-V2"
+            echo "alias=$ALIAS"
+            echo "password=$KS_PASS"
+            echo "sha256=$FP"
+            echo "keystore_b64=$KS_B64"
+          } > "$WORK/payload.txt"
+
+          openssl enc -aes-256-cbc \
+            -pbkdf2 -iter 600000 -md sha256 -salt \
+            -pass env:BACKUP_PASSPHRASE \
+            -in "$WORK/payload.txt" \
+            -out "$WORK/payload.enc"
+
+          # Derive independent MAC key and authenticate ciphertext.
+          MAC_SALT="$(openssl rand -hex 16)"
+
+          MAC_HEX="$(python3 - "$MAC_SALT" "$WORK/payload.enc" <<'PY'
+          import hashlib, hmac, os, sys
+
+          password = os.environ["BACKUP_PASSPHRASE"].encode()
+          salt = bytes.fromhex(sys.argv[1])
+
+          with open(sys.argv[2], "rb") as f:
+              ciphertext = f.read()
+
+          key = hashlib.pbkdf2_hmac(
+              "sha256", password, b"DRZKS2-mac|" + salt, 600000, 32
+          )
+
+          print(hmac.new(
+              key, b"DRZKS2|" + salt + b"|" + ciphertext,
+              hashlib.sha256
+          ).hexdigest())
+          PY
+          )"
+
+          CIPHER_B64="$(base64 -w0 "$WORK/payload.enc")"
+          CONTAINER="DRZKS2.${MAC_SALT}.${CIPHER_B64}.${MAC_HEX}"
+
+          # Self-test MAC and decryption.
+          python3 - "$MAC_SALT" "$WORK/payload.enc" "$MAC_HEX" <<'PY'
+          import hashlib, hmac, os, sys
+
+          password = os.environ["BACKUP_PASSPHRASE"].encode()
+          salt = bytes.fromhex(sys.argv[1])
+
+          with open(sys.argv[2], "rb") as f:
+              ciphertext = f.read()
+
+          key = hashlib.pbkdf2_hmac(
+              "sha256", password, b"DRZKS2-mac|" + salt, 600000, 32
+          )
+
+          actual = hmac.new(
+              key, b"DRZKS2|" + salt + b"|" + ciphertext,
+              hashlib.sha256
+          ).hexdigest()
+
+          if not hmac.compare_digest(actual, sys.argv[3]):
+              raise SystemExit("MAC verification failed")
+          PY
+
+          openssl enc -d -aes-256-cbc \
+            -pbkdf2 -iter 600000 -md sha256 \
+            -pass env:BACKUP_PASSPHRASE \
+            -in "$WORK/payload.enc" \
+            -out "$WORK/check.txt"
+
+          cmp -s "$WORK/payload.txt" "$WORK/check.txt" || {
+            echo "::error::Backup self-test gagal."
+            exit 1
+          }
+
+          # Publish encrypted backup BEFORE saving the secret.
+          {
+            echo "## Backup keystore terenkripsi"
+            echo
+            echo "Fingerprint SHA-256: \`$FP\`"
+            echo
+            echo "Simpan seluruh blob di dua tempat. Passphrase simpan terpisah."
+            echo
+            echo '```'
+            printf '%s\n' "$CONTAINER" | fold -w 64
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          # Recheck live secret list before writing.
+          names="$(gh api "repos/$REPO/actions/secrets" \
+            --paginate --jq '.secrets[].name')"
+
+          if printf '%s\n' "$names" | grep -Fxq 'SIGNING_BUNDLE_B64'; then
+            echo "::error::Secret sudah dibuat oleh proses lain. Tidak ditimpa."
+            exit 1
+          fi
+
+          # Save exactly one secret.
+          gh secret set SIGNING_BUNDLE_B64 \
+            --repo "$REPO" < "$WORK/bundle.b64"
+
+          # Verify that the secret exists (value is never retrieved).
+          names="$(gh api "repos/$REPO/actions/secrets" \
+            --paginate --jq '.secrets[].name')"
+
+          printf '%s\n' "$names" | grep -Fxq 'SIGNING_BUNDLE_B64' || {
+            echo "::error::Verifikasi secret gagal. Backup tetap ada di Summary."
+            exit 1
+          }
+
+          echo "Signing bundle berhasil disimpan."
+          
