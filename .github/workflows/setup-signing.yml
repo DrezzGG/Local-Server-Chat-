@@ -27,6 +27,12 @@ jobs:
       GH_PROMPT_DISABLED: "1"
 
     steps:
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Preflight
         env:
           GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
@@ -68,7 +74,7 @@ jobs:
 
           echo "Preflight berhasil."
 
-      - name: Generate signing bundle and encrypted backup
+      - name: Generate and validate signing bundle
         env:
           GH_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           BACKUP_PASSPHRASE: ${{ secrets.KEYSTORE_BACKUP_PASSPHRASE }}
@@ -98,7 +104,7 @@ jobs:
             -storepass:env KS_PASS \
             -keypass:env KS_PASS
 
-          # Verify private key and read public certificate fingerprint.
+          # Verify private key and fingerprint.
           LIST="$(keytool -list -v \
             -keystore "$WORK/release.p12" \
             -storetype PKCS12 \
@@ -138,13 +144,89 @@ jobs:
               json.dump(data, f, separators=(",", ":"))
           PY
 
-          base64 -w0 "$WORK/bundle.json" |
-            tr -d '\n' > "$WORK/bundle.b64"
+          base64 -w0 "$WORK/bundle.json" > "$WORK/bundle.b64"
 
           SIZE="$(wc -c < "$WORK/bundle.b64")"
 
           [ "$SIZE" -le 45000 ] || {
-            echo "::error::Bundle melebihi batas aman 45 KB."
+            echo "::error::Bundle melebihi batas 45 KB."
+            exit 1
+          }
+
+          # Decode and validate the bundle before saving.
+          python3 - "$WORK/bundle.b64" "$WORK/decoded.p12" "$WORK/decoded.json" <<'PY'
+          import base64, json, sys
+
+          raw = base64.b64decode(
+              open(sys.argv[1], "rb").read(),
+              validate=True
+          )
+          data = json.loads(raw)
+
+          required = {
+              "format", "alias", "store_password",
+              "keystore_b64", "sha256"
+          }
+
+          if set(data) != required:
+              raise SystemExit("Struktur bundle tidak valid.")
+
+          if data["format"] != "DREZZ_SIGNING_BUNDLE_V1":
+              raise SystemExit("Versi bundle tidak cocok.")
+
+          if data["alias"] != "drezz":
+              raise SystemExit("Alias bundle tidak cocok.")
+
+          if not data["store_password"]:
+              raise SystemExit("Password bundle kosong.")
+
+          keystore = base64.b64decode(
+              data["keystore_b64"],
+              validate=True
+          )
+
+          if len(keystore) < 100:
+              raise SystemExit("Keystore bundle tidak valid.")
+
+          with open(sys.argv[2], "wb") as f:
+              f.write(keystore)
+
+          with open(sys.argv[3], "w") as f:
+              json.dump(data, f)
+          PY
+
+          DECODED_PASS="$(python3 -c \
+            'import json,sys; print(json.load(open(sys.argv[1]))["store_password"])' \
+            "$WORK/decoded.json")"
+
+          DECODED_FP="$(python3 -c \
+            'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' \
+            "$WORK/decoded.json")"
+
+          DECODED_LIST="$(keytool -list -v \
+            -keystore "$WORK/decoded.p12" \
+            -storetype PKCS12 \
+            -alias "$ALIAS" \
+            -storepass "$DECODED_PASS")"
+
+          printf '%s\n' "$DECODED_LIST" | grep -q 'PrivateKeyEntry' || {
+            echo "::error::Validasi private key bundle gagal."
+            exit 1
+          }
+
+          DECODED_ACTUAL_FP="$(printf '%s\n' "$DECODED_LIST" |
+            sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' |
+            head -n 1)"
+
+          NORMAL_EXPECTED="$(printf '%s' "$DECODED_FP" |
+            tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          NORMAL_ACTUAL="$(printf '%s' "$DECODED_ACTUAL_FP" |
+            tr -d ':' | tr '[:lower:]' '[:upper:]')"
+
+          [ -n "$NORMAL_ACTUAL" ] &&
+          [ "$NORMAL_EXPECTED" = "$NORMAL_ACTUAL" ] || {
+            echo "::error::Fingerprint bundle tidak cocok."
             exit 1
           }
 
@@ -163,7 +245,7 @@ jobs:
             -in "$WORK/payload.txt" \
             -out "$WORK/payload.enc"
 
-          # Derive independent MAC key and authenticate ciphertext.
+          # Derive independent MAC key.
           MAC_SALT="$(openssl rand -hex 16)"
 
           MAC_HEX="$(python3 - "$MAC_SALT" "$WORK/payload.enc" <<'PY'
@@ -176,7 +258,8 @@ jobs:
               ciphertext = f.read()
 
           key = hashlib.pbkdf2_hmac(
-              "sha256", password, b"DRZKS2-mac|" + salt, 600000, 32
+              "sha256", password,
+              b"DRZKS2-mac|" + salt, 600000, 32
           )
 
           print(hmac.new(
@@ -189,7 +272,12 @@ jobs:
           CIPHER_B64="$(base64 -w0 "$WORK/payload.enc")"
           CONTAINER="DRZKS2.${MAC_SALT}.${CIPHER_B64}.${MAC_HEX}"
 
-          # Self-test MAC and decryption.
+          [ "${#CONTAINER}" -le 60000 ] || {
+            echo "::error::Backup melebihi batas 60 KB."
+            exit 1
+          }
+
+          # Self-test MAC.
           python3 - "$MAC_SALT" "$WORK/payload.enc" "$MAC_HEX" <<'PY'
           import hashlib, hmac, os, sys
 
@@ -200,7 +288,8 @@ jobs:
               ciphertext = f.read()
 
           key = hashlib.pbkdf2_hmac(
-              "sha256", password, b"DRZKS2-mac|" + salt, 600000, 32
+              "sha256", password,
+              b"DRZKS2-mac|" + salt, 600000, 32
           )
 
           actual = hmac.new(
@@ -209,9 +298,10 @@ jobs:
           ).hexdigest()
 
           if not hmac.compare_digest(actual, sys.argv[3]):
-              raise SystemExit("MAC verification failed")
+              raise SystemExit("MAC verification gagal.")
           PY
 
+          # Self-test decryption.
           openssl enc -d -aes-256-cbc \
             -pbkdf2 -iter 600000 -md sha256 \
             -pass env:BACKUP_PASSPHRASE \
@@ -223,40 +313,40 @@ jobs:
             exit 1
           }
 
-          # Publish encrypted backup BEFORE saving the secret.
+          # Publish encrypted backup before saving the secret.
           {
             echo "## Backup keystore terenkripsi"
             echo
             echo "Fingerprint SHA-256: \`$FP\`"
             echo
-            echo "Simpan seluruh blob di dua tempat. Passphrase simpan terpisah."
+            echo "Simpan seluruh blob di dua tempat. Simpan passphrase secara terpisah."
             echo
             echo '```'
             printf '%s\n' "$CONTAINER" | fold -w 64
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-          # Recheck live secret list before writing.
+          # Recheck secret before writing.
           names="$(gh api "repos/$REPO/actions/secrets" \
             --paginate --jq '.secrets[].name')"
 
           if printf '%s\n' "$names" | grep -Fxq 'SIGNING_BUNDLE_B64'; then
-            echo "::error::Secret sudah dibuat oleh proses lain. Tidak ditimpa."
+            echo "::error::Secret sudah ada. Tidak ditimpa."
             exit 1
           fi
 
-          # Save exactly one secret.
+          # Save exactly one repository secret.
           gh secret set SIGNING_BUNDLE_B64 \
             --repo "$REPO" < "$WORK/bundle.b64"
 
-          # Verify that the secret exists (value is never retrieved).
+          # Verify secret name exists.
           names="$(gh api "repos/$REPO/actions/secrets" \
             --paginate --jq '.secrets[].name')"
 
-          printf '%s\n' "$names" | grep -Fxq 'SIGNING_BUNDLE_B64' || {
-            echo "::error::Verifikasi secret gagal. Backup tetap ada di Summary."
-            exit 1
-          }
+          printf '%s\n' "$names" |
+            grep -Fxq 'SIGNING_BUNDLE_B64' || {
+              echo "::error::Verifikasi secret gagal. Backup tetap ada di Summary."
+              exit 1
+            }
 
           echo "Signing bundle berhasil disimpan."
-          
