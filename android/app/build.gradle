@@ -1,7 +1,22 @@
+
 plugins {
     id 'com.android.application'
     id 'com.chaquo.python'
 }
+
+def signingStoreFile = System.getenv("SIGNING_STORE_FILE")
+def signingStorePassword = System.getenv("SIGNING_STORE_PASSWORD")
+def signingKeyAlias = System.getenv("SIGNING_KEY_ALIAS")
+def signingKeyPassword = System.getenv("SIGNING_KEY_PASSWORD")
+
+def hasReleaseSigning =
+    signingStoreFile &&
+    signingStorePassword &&
+    signingKeyAlias &&
+    signingKeyPassword
+
+def releaseVersionCode =
+    (System.getenv("VERSION_CODE") ?: "1").toInteger()
 
 android {
     namespace 'com.drezz.localserverchat'
@@ -11,7 +26,7 @@ android {
         applicationId "com.drezz.localserverchat"
         minSdk 26
         targetSdk 28
-        versionCode 1
+        versionCode releaseVersionCode
         versionName "0.2.0"
 
         ndk {
@@ -19,9 +34,25 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (hasReleaseSigning) {
+                storeFile file(signingStoreFile)
+                storePassword signingStorePassword
+                keyAlias signingKeyAlias
+                keyPassword signingKeyPassword
+                storeType "PKCS12"
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
         }
     }
 
@@ -35,6 +66,13 @@ chaquopy {
     defaultConfig {
         version = "3.11"
         buildPython("python3.11")
+
+        pip {
+            install "flask"
+        }
+    }
+}
+       buildPython("python3.11")
         pip {
             install "flask"
         }
