@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.drezz.localserverchat'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.drezz.localserverchat"
+        minSdk 26
+        targetSdk 28
+        versionCode 1
+        versionName "0.2.0"
+
+        ndk {
+            abiFilters "armeabi-v7a", "arm64-v8a"
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.11"
+        buildPython("python3.11")
+        pip {
+            install "flask"
+        }
+    }
+}
