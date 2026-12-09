@@ -34,5 +34,4 @@ jobs:
         with:
           name: Drezz-Local-Server-Chat-debug
           path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found
-          : error
+          if-no-files-found: error
