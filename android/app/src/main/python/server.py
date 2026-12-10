@@ -1,7 +1,9 @@
 import json
 import os
+import shutil
 import threading
 import time
+from collections import deque
 
 from flask import Flask, Response, jsonify, request, send_file
 from flask_sock import Sock
@@ -41,15 +43,18 @@ fetch('/api/ping')
 
 HISTORY_FIRST_LOAD = 50
 HISTORY_RESYNC_PAGE = 200
+TERMINAL_MAX_LINES = 150
 
 
 def _parse(raw):
     if not isinstance(raw, str):
         return None
+
     try:
         obj = json.loads(raw)
-    except ValueError:
+    except (ValueError, TypeError):
         return None
+
     return obj if isinstance(obj, dict) else None
 
 
@@ -60,12 +65,42 @@ def _to_int(value, default=0):
         return default
 
 
+def _format_bytes(value):
+    value = max(0, int(value))
+
+    units = ["B", "KB", "MB", "GB", "TB"]
+    size = float(value)
+
+    for unit in units:
+        if size < 1024 or unit == units[-1]:
+            return {
+                "value": round(size, 2),
+                "unit": unit,
+                "text": "%.2f %s" % (size, unit)
+            }
+
+        size /= 1024
+
+    return {
+        "value": round(size, 2),
+        "unit": "TB",
+        "text": "%.2f TB" % size
+    }
+
+
 def create_app(data_dir):
     app = Flask(__name__)
 
-    app.config["STARTED_AT"] = time.time()
+    started_at = time.time()
+    data_dir = os.path.abspath(data_dir)
+
+    os.makedirs(data_dir, exist_ok=True)
+
+    app.config["STARTED_AT"] = started_at
     app.config["DATA_DIR"] = data_dir
-    app.config["SOCK_SERVER_OPTIONS"] = {"ping_interval": 25}
+    app.config["SOCK_SERVER_OPTIONS"] = {
+        "ping_interval": 25
+    }
 
     sock = Sock(app)
     db = ChatDB(data_dir)
@@ -73,11 +108,76 @@ def create_app(data_dir):
     hub = ChatHub()
 
     app.extensions["chat_hub"] = hub
+    app.extensions["chat_db"] = db
+
     publish_lock = threading.Lock()
+    terminal_lock = threading.Lock()
+    terminal_logs = deque(maxlen=TERMINAL_MAX_LINES)
+
+    def log_event(event, detail=""):
+        entry = {
+            "time": time.strftime(
+                "%H:%M:%S",
+                time.localtime()
+            ),
+            "event": str(event)[:80],
+            "detail": str(detail)[:300]
+        }
+
+        with terminal_lock:
+            terminal_logs.appendleft(entry)
+
+        app.logger.info(
+            "[%s] %s",
+            entry["event"],
+            entry["detail"]
+        )
+
+    def get_database_stats():
+        try:
+            method = getattr(db, "dashboard_stats", None)
+
+            if callable(method):
+                result = method()
+
+                if isinstance(result, dict):
+                    return result
+        except Exception:
+            app.logger.exception("database stats error")
+
+        return {
+            "messages": 0,
+            "files": 0,
+            "file_bytes": 0,
+            "database_bytes": 0
+        }
+
+    def get_storage_stats():
+        try:
+            usage = shutil.disk_usage(data_dir)
+
+            return {
+                "total": _format_bytes(usage.total),
+                "used": _format_bytes(usage.used),
+                "free": _format_bytes(usage.free),
+                "used_percent": round(
+                    (usage.used / usage.total) * 100, 2
+                ) if usage.total else 0
+            }
+        except Exception:
+            return {
+                "total": _format_bytes(0),
+                "used": _format_bytes(0),
+                "free": _format_bytes(0),
+                "used_percent": 0
+            }
 
     @app.get("/")
     def index():
-        return Response(CHAT_HTML, mimetype="text/html")
+        return Response(
+            CHAT_HTML,
+            mimetype="text/html"
+        )
 
     @app.get("/status")
     def status():
@@ -88,10 +188,61 @@ def create_app(data_dir):
         return jsonify(
             ok=True,
             app="Drezz Local Server-Chat",
-            uptime_seconds=int(
-                time.time() - app.config["STARTED_AT"]
-            ),
-            data_dir=app.config["DATA_DIR"],
+            uptime_seconds=int(time.time() - started_at),
+            online=hub.online_count(),
+            data_dir=data_dir
+        )
+
+    @app.get("/api/dashboard")
+    def dashboard():
+        database = get_database_stats()
+        storage = get_storage_stats()
+
+        return jsonify(
+            ok=True,
+            server={
+                "name": "Drezz Local Server-Chat",
+                "status": "online",
+                "uptime_seconds": int(time.time() - started_at),
+                "started_at": int(started_at),
+                "host": request.host,
+                "port": request.environ.get(
+                    "SERVER_PORT",
+                    "8080"
+                )
+            },
+            network={
+                "ip": request.host.split(":")[0],
+                "join_url": request.host_url.rstrip("/")
+            },
+            clients=hub.stats(),
+            database=database,
+            storage=storage
+        )
+
+    @app.get("/api/terminal")
+    def terminal():
+        with terminal_lock:
+            entries = list(terminal_logs)
+
+        return jsonify(
+            ok=True,
+            count=len(entries),
+            logs=entries
+        )
+
+    @app.get("/api/qr-info")
+    def qr_info():
+        base_url = request.host_url.rstrip("/")
+
+        return jsonify(
+            ok=True,
+            url=base_url,
+            websocket=base_url.replace(
+                "https://", "wss://"
+            ).replace(
+                "http://", "ws://"
+            ) + "/ws"
         )
 
     @app.get("/api/history")
@@ -115,7 +266,11 @@ def create_app(data_dir):
 
     @app.get("/api/files")
     def api_file_history():
-        limit = request.args.get("limit", default=100, type=int)
+        limit = request.args.get(
+            "limit",
+            default=100,
+            type=int
+        )
 
         return jsonify(
             files=db.file_history(limit=limit)
@@ -163,6 +318,15 @@ def create_app(data_dir):
                 file_store.delete(metadata["id"])
                 raise
 
+            log_event(
+                "FILE_UPLOAD",
+                "%s mengirim %s (%s bytes)" % (
+                    sender,
+                    metadata["name"],
+                    metadata["size"]
+                )
+            )
+
             hub.broadcast({
                 "type": "file",
                 "file": saved
@@ -182,6 +346,7 @@ def create_app(data_dir):
 
         except OSError:
             app.logger.exception("file storage error")
+
             return jsonify(
                 ok=False,
                 error="Penyimpanan HP penuh atau tidak bisa ditulis."
@@ -189,6 +354,7 @@ def create_app(data_dir):
 
         except Exception:
             app.logger.exception("file upload error")
+
             return jsonify(
                 ok=False,
                 error="Upload gagal karena kesalahan server."
@@ -212,6 +378,11 @@ def create_app(data_dir):
                 error="Data file tidak tersedia."
             ), 404
 
+        log_event(
+            "FILE_DOWNLOAD",
+            metadata.get("name", file_id)
+        )
+
         return send_file(
             path,
             mimetype="application/octet-stream",
@@ -221,7 +392,13 @@ def create_app(data_dir):
 
     @sock.route("/ws")
     def ws_chat(ws):
-        client = Client(ws)
+        client_ip = request.remote_addr or "unknown"
+        client = Client(ws, address=client_ip)
+
+        log_event(
+            "CONNECTION",
+            "Koneksi WebSocket dari " + client_ip
+        )
 
         try:
             while True:
@@ -241,7 +418,9 @@ def create_app(data_dir):
                         })
                         continue
 
-                    name = validate_username(data.get("username"))
+                    name = validate_username(
+                        data.get("username")
+                    )
 
                     if name is None:
                         client.send({
@@ -251,9 +430,28 @@ def create_app(data_dir):
                         })
                         continue
 
-                    last_id = _to_int(data.get("last_id"), 0)
+                    last_id = _to_int(
+                        data.get("last_id"),
+                        0
+                    )
 
                     with client.lock:
+                        same_ip = any(
+                            user.get("address") == client_ip
+                            for user in hub.online_users()
+                        )
+
+                        if same_ip:
+                            client.send({
+                                "type": "error",
+                                "code": "ip_account_limit",
+                                "message": (
+                                    "Satu alamat IP hanya boleh "
+                                    "menggunakan satu akun aktif."
+                                )
+                            })
+                            continue
+
                         if not hub.claim(client, name):
                             client.send({
                                 "type": "error",
@@ -261,6 +459,14 @@ def create_app(data_dir):
                                 "message": "Username sedang dipakai."
                             })
                             continue
+
+                        log_event(
+                            "USER_JOIN",
+                            "%s bergabung dari %s" % (
+                                name,
+                                client_ip
+                            )
+                        )
 
                         client.send({
                             "type": "joined",
@@ -300,6 +506,12 @@ def create_app(data_dir):
                                 "has_more": more
                             })
 
+                        hub.broadcast({
+                            "type": "system",
+                            "event": "user_join",
+                            "username": name
+                        })
+
                 elif kind == "message":
                     text = data.get("text")
 
@@ -322,7 +534,15 @@ def create_app(data_dir):
                         continue
 
                     with publish_lock:
-                        msg = db.add_message(client.username, text)
+                        msg = db.add_message(
+                            client.username,
+                            text
+                        )
+
+                        log_event(
+                            "MESSAGE",
+                            "%s mengirim pesan" % client.username
+                        )
 
                         hub.broadcast({
                             "type": "message",
@@ -330,7 +550,9 @@ def create_app(data_dir):
                         })
 
                 elif kind == "ping":
-                    client.send({"type": "pong"})
+                    client.send({
+                        "type": "pong"
+                    })
 
         except ConnectionClosed:
             pass
@@ -339,6 +561,26 @@ def create_app(data_dir):
             app.logger.exception("websocket error")
 
         finally:
+            username = client.username
+
             hub.release(client)
+
+            if username:
+                log_event(
+                    "USER_LEAVE",
+                    "%s terputus" % username
+                )
+
+                hub.broadcast({
+                    "type": "system",
+                    "event": "user_leave",
+                    "username": username
+                })
+
+            else:
+                log_event(
+                    "DISCONNECT",
+                    "Koneksi %s terputus" % client_ip
+                )
 
     return app
