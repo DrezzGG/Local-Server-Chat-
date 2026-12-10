@@ -1,52 +1,64 @@
-"""Daftar klien WebSocket yang sedang terhubung + broadcast."""
+"""WebSocket client manager untuk Drezz Local Server-Chat."""
+
 import json
 import re
 import threading
+import time
 
 MAX_TEXT = 2000
 _NAME_RE = re.compile(r"^[^\x00-\x1f\x7f<>]{2,24}$")
 
 
 def validate_username(raw):
-    """Kembalikan username yang sudah dirapikan, atau None kalau tidak valid."""
     if not isinstance(raw, str):
         return None
-    name = " ".join(raw.split())  # rapikan spasi ganda / spasi di tepi
+
+    name = " ".join(raw.split())
+
     if not _NAME_RE.match(name):
         return None
+
     return name
 
 
 class Client:
-    """Satu koneksi WebSocket. Kirim data diserialkan lewat lock supaya
-    broadcast dari thread lain tidak bertabrakan di socket yang sama."""
-
-    def __init__(self, ws):
+    def __init__(self, ws, address=None):
         self.ws = ws
         self.username = None
+        self.address = address
+        self.connected_at = time.time()
         self.lock = threading.RLock()
 
     def send(self, obj):
         data = json.dumps(obj, ensure_ascii=False)
+
         with self.lock:
             self.ws.send(data)
 
 
 class ChatHub:
     def __init__(self):
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._clients = []
 
     def claim(self, client, username):
-        """Daftarkan klien dengan username itu. False kalau sudah dipakai
-        koneksi lain yang masih online (tidak peka huruf besar/kecil)."""
-        key = username.lower()
+        if not username:
+            return False
+
+        key = username.casefold()
+
         with self._lock:
-            for c in self._clients:
-                if c.username.lower() == key:
+            for current in self._clients:
+                if (
+                    current.username
+                    and current.username.casefold() == key
+                ):
                     return False
+
             client.username = username
+            client.connected_at = time.time()
             self._clients.append(client)
+
             return True
 
     def release(self, client):
@@ -57,23 +69,77 @@ class ChatHub:
     def broadcast(self, obj):
         with self._lock:
             targets = list(self._clients)
-        for c in targets:
+
+        disconnected = []
+
+        for client in targets:
             try:
-                c.send(obj)
+                client.send(obj)
             except Exception:
-                self.release(c)
-                try:
-                    c.ws.close()
-                except Exception:
-                    pass
+                disconnected.append(client)
+
+        for client in disconnected:
+            self.release(client)
+
+            try:
+                client.ws.close()
+            except Exception:
+                pass
+
+    def send_to(self, username, obj):
+        if not username:
+            return False
+
+        with self._lock:
+            targets = [
+                client for client in self._clients
+                if client.username
+                and client.username.casefold() == username.casefold()
+            ]
+
+        for client in targets:
+            try:
+                client.send(obj)
+                return True
+            except Exception:
+                self.release(client)
+
+        return False
+
+    def online_count(self):
+        with self._lock:
+            return len(self._clients)
+
+    def online_users(self):
+        with self._lock:
+            return [
+                {
+                    "username": client.username,
+                    "address": client.address,
+                    "connected_at": client.connected_at,
+                    "uptime": max(
+                        0,
+                        int(time.time() - client.connected_at)
+                    )
+                }
+                for client in self._clients
+            ]
+
+    def stats(self):
+        users = self.online_users()
+
+        return {
+            "online": len(users),
+            "users": users
+        }
 
     def close_all(self):
-        """Tutup semua koneksi (dipanggil saat server dimatikan)."""
         with self._lock:
             targets = list(self._clients)
-            self._clients = []
-        for c in targets:
+            self._clients.clear()
+
+        for client in targets:
             try:
-                c.ws.close()
+                client.ws.close()
             except Exception:
                 pass
