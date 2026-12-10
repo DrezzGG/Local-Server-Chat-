@@ -1,5 +1,5 @@
 
-"""SQLite persistence for chat messages and uploaded files."""
+"""SQLite persistence for Drezz Local Server-Chat."""
 
 import os
 import sqlite3
@@ -51,9 +51,7 @@ class ChatDB:
                         )
                     """)
 
-                conn.execute(
-                    "PRAGMA user_version = 2"
-                )
+                conn.execute("PRAGMA user_version = 2")
                 conn.commit()
             finally:
                 conn.close()
@@ -168,8 +166,15 @@ class ChatDB:
             for row in rows[:limit]
         ], has_more
 
-    def add_file(self, file_id, sender, name,
-                 stored_name, size, uploaded_at=None):
+    def add_file(
+        self,
+        file_id,
+        sender,
+        name,
+        stored_name,
+        size,
+        uploaded_at=None
+    ):
         uploaded_at = uploaded_at or time.time()
 
         with self._write_lock:
@@ -231,6 +236,33 @@ class ChatDB:
             return [
                 self._file_dict(row) for row in rows
             ]
+        finally:
+            conn.close()
+
+    def dashboard_stats(self):
+        """Statistik database untuk dashboard."""
+        conn = self._connect()
+        try:
+            messages = conn.execute(
+                "SELECT COUNT(*) FROM messages"
+            ).fetchone()[0]
+
+            files = conn.execute(
+                """
+                SELECT COUNT(*), COALESCE(SUM(size), 0)
+                FROM files
+                """
+            ).fetchone()
+
+            return {
+                "messages": int(messages or 0),
+                "files": int(files[0] or 0),
+                "file_bytes": int(files[1] or 0),
+                "database_bytes": (
+                    os.path.getsize(self.path)
+                    if os.path.exists(self.path) else 0
+                ),
+            }
         finally:
             conn.close()
 
