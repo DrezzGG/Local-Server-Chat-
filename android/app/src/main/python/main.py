@@ -1,3 +1,4 @@
+
 import logging
 import threading
 import time
@@ -23,7 +24,6 @@ def start_server(port, data_dir):
         if _httpd is not None:
             if _thread is not None and _thread.is_alive():
                 return "already-running"
-
             _cleanup_locked()
 
         port = int(port)
@@ -35,6 +35,7 @@ def start_server(port, data_dir):
             raise ValueError("Data directory kosong")
 
         httpd = None
+        app = None
 
         try:
             app = create_app(data_dir)
@@ -46,22 +47,40 @@ def start_server(port, data_dir):
                 threaded=True
             )
 
+            # Menghubungkan command /stop ke server utama.
+            app.extensions["server_stop_callback"] = stop_server
+
             thread = threading.Thread(
                 target=httpd.serve_forever,
                 name="drezz-http-server",
                 daemon=True
             )
 
-            thread.start()
-
             _httpd = httpd
             _thread = thread
             _app = app
             _started_at = time.time()
 
+            thread.start()
+
             return "started"
 
         except Exception:
+            if app is not None:
+                admin = app.extensions.get("admin_commands")
+                if admin is not None:
+                    try:
+                        admin.close()
+                    except Exception:
+                        logging.exception("Gagal menutup admin")
+
+                hub = app.extensions.get("chat_hub")
+                if hub is not None:
+                    try:
+                        hub.close_all()
+                    except Exception:
+                        logging.exception("Gagal menutup chat")
+
             if httpd is not None:
                 try:
                     httpd.server_close()
@@ -93,20 +112,26 @@ def stop_server():
             return "already-stopped"
 
         try:
+            # Batalkan timer admin jika server dihentikan manual.
+            if app is not None:
+                admin = app.extensions.get("admin_commands")
+                if admin is not None:
+                    try:
+                        admin.close()
+                    except Exception:
+                        logging.exception("Gagal menutup admin")
+
             httpd.shutdown()
+
         finally:
-            try:
-                hub = (
-                    app.extensions.get("chat_hub")
-                    if app is not None
-                    else None
-                )
+            if app is not None:
+                hub = app.extensions.get("chat_hub")
 
                 if hub is not None:
-                    hub.close_all()
-
-            except Exception:
-                logging.exception("Gagal menutup koneksi chat")
+                    try:
+                        hub.close_all()
+                    except Exception:
+                        logging.exception("Gagal menutup koneksi chat")
 
             try:
                 httpd.server_close()
