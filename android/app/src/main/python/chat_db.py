@@ -1,4 +1,3 @@
-"""SQLite persistence for Drezz Local Server-Chat."""
 
 import os
 import sqlite3
@@ -7,7 +6,7 @@ import time
 import uuid
 
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 class ChatDB:
@@ -30,7 +29,6 @@ class ChatDB:
     def _init_schema(self):
         with self._write_lock:
             conn = self._connect()
-
             try:
                 conn.execute("PRAGMA journal_mode = WAL")
                 conn.execute("PRAGMA synchronous = NORMAL")
@@ -40,7 +38,8 @@ class ChatDB:
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         sender TEXT NOT NULL,
                         body TEXT NOT NULL,
-                        created_at REAL NOT NULL
+                        created_at REAL NOT NULL,
+                        conversation_id TEXT DEFAULT 'global'
                     )
                 """)
 
@@ -51,7 +50,10 @@ class ChatDB:
                         name TEXT NOT NULL,
                         stored_name TEXT NOT NULL,
                         size INTEGER NOT NULL,
-                        uploaded_at REAL NOT NULL
+                        uploaded_at REAL NOT NULL,
+                        conversation_id TEXT DEFAULT '',
+                        sender_id TEXT DEFAULT '',
+                        recipient_id TEXT DEFAULT ''
                     )
                 """)
 
@@ -84,19 +86,37 @@ class ChatDB:
                     )
                 """)
 
-                columns = {
-                    row["name"]
-                    for row in conn.execute(
+                message_columns = {
+                    row["name"] for row in conn.execute(
                         "PRAGMA table_info(messages)"
                     ).fetchall()
                 }
 
-                if "conversation_id" not in columns:
+                if "conversation_id" not in message_columns:
                     conn.execute("""
                         ALTER TABLE messages
                         ADD COLUMN conversation_id TEXT
                         DEFAULT 'global'
                     """)
+
+                file_columns = {
+                    row["name"] for row in conn.execute(
+                        "PRAGMA table_info(files)"
+                    ).fetchall()
+                }
+
+                migrations = {
+                    "conversation_id": "TEXT DEFAULT ''",
+                    "sender_id": "TEXT DEFAULT ''",
+                    "recipient_id": "TEXT DEFAULT ''"
+                }
+
+                for column, definition in migrations.items():
+                    if column not in file_columns:
+                        conn.execute(
+                            "ALTER TABLE files ADD COLUMN %s %s"
+                            % (column, definition)
+                        )
 
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS
@@ -112,14 +132,17 @@ class ChatDB:
 
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS
-                    idx_files_uploaded
-                    ON files(uploaded_at)
+                    idx_files_conversation
+                    ON files(conversation_id, uploaded_at)
                 """)
 
-                conn.execute(
-                    "PRAGMA user_version = ?".replace("?", str(SCHEMA_VERSION))
-                )
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS
+                    idx_files_sender
+                    ON files(sender_id, recipient_id)
+                """)
 
+                conn.execute("PRAGMA user_version = %d" % SCHEMA_VERSION)
                 conn.commit()
 
             finally:
@@ -142,7 +165,10 @@ class ChatDB:
             "sender": row["sender"],
             "name": row["name"],
             "size": row["size"],
-            "uploaded_at": row["uploaded_at"]
+            "uploaded_at": row["uploaded_at"],
+            "conversation_id": row["conversation_id"],
+            "sender_id": row["sender_id"],
+            "recipient_id": row["recipient_id"]
         }
 
     # USERS
@@ -153,28 +179,20 @@ class ChatDB:
 
         with self._write_lock:
             conn = self._connect()
-
             try:
-                row = conn.execute(
-                    """
+                row = conn.execute("""
                     SELECT user_id, username
                     FROM users
                     WHERE username = ?
-                    """,
-                    (username,)
-                ).fetchone()
+                """, (username,)).fetchone()
 
                 if row:
-                    conn.execute(
-                        """
+                    conn.execute("""
                         UPDATE users
                         SET last_seen = ?, last_address = ?
                         WHERE user_id = ?
-                        """,
-                        (now, str(address), row["user_id"])
-                    )
+                    """, (now, str(address), row["user_id"]))
                     conn.commit()
-
                     return {
                         "user_id": row["user_id"],
                         "username": row["username"]
@@ -182,76 +200,51 @@ class ChatDB:
 
                 user_id = uuid.uuid4().hex
 
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT INTO users
                     (user_id, username, created_at, last_seen, last_address)
                     VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        username,
-                        now,
-                        now,
-                        str(address)
-                    )
-                )
+                """, (user_id, username, now, now, str(address)))
 
                 conn.commit()
-
                 return {
                     "user_id": user_id,
                     "username": username
                 }
-
             finally:
                 conn.close()
 
     def get_user(self, user_id):
         conn = self._connect()
-
         try:
             row = conn.execute(
                 "SELECT * FROM users WHERE user_id = ?",
                 (user_id,)
             ).fetchone()
-
             return dict(row) if row else None
-
         finally:
             conn.close()
 
     def get_user_by_name(self, username):
         conn = self._connect()
-
         try:
             row = conn.execute(
-                """
-                SELECT * FROM users
-                WHERE username = ?
-                """,
+                "SELECT * FROM users WHERE username = ?",
                 (username,)
             ).fetchone()
-
             return dict(row) if row else None
-
         finally:
             conn.close()
 
     def user_list(self):
         conn = self._connect()
-
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT user_id, username, created_at, last_seen
                 FROM users
                 ORDER BY username COLLATE NOCASE
-                """
-            ).fetchall()
-
+            """).fetchall()
             return [dict(row) for row in rows]
-
         finally:
             conn.close()
 
@@ -259,81 +252,59 @@ class ChatDB:
 
     def ban_user(self, user_id, reason=""):
         user = self.get_user(user_id)
-
         if user is None:
             return False
 
         with self._write_lock:
             conn = self._connect()
-
             try:
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT OR REPLACE INTO banned_users
                     (user_id, username, reason, banned_at)
                     VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        user_id,
-                        user["username"],
-                        str(reason)[:200],
-                        time.time()
-                    )
-                )
-
+                """, (
+                    user_id,
+                    user["username"],
+                    str(reason)[:200],
+                    time.time()
+                ))
                 conn.commit()
                 return True
-
             finally:
                 conn.close()
 
     def unban_user(self, user_id):
         with self._write_lock:
             conn = self._connect()
-
             try:
                 cur = conn.execute(
                     "DELETE FROM banned_users WHERE user_id = ?",
                     (user_id,)
                 )
-
                 conn.commit()
                 return cur.rowcount > 0
-
             finally:
                 conn.close()
 
     def is_banned(self, user_id):
         conn = self._connect()
-
         try:
-            row = conn.execute(
-                """
-                SELECT 1 FROM banned_users
-                WHERE user_id = ?
-                """,
-                (user_id,)
-            ).fetchone()
-
+            row = conn.execute("""
+                SELECT 1 FROM banned_users WHERE user_id = ?
+            """, (user_id,)).fetchone()
             return row is not None
-
         finally:
             conn.close()
 
     def banned_list(self):
         conn = self._connect()
-
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT user_id, username, reason, banned_at
                 FROM banned_users
                 ORDER BY banned_at DESC
-                """
-            ).fetchall()
-
+            """).fetchall()
             return [dict(row) for row in rows]
-
         finally:
             conn.close()
 
@@ -343,77 +314,55 @@ class ChatDB:
         if not user_a or not user_b or user_a == user_b:
             return None
 
+        if not self.get_user(user_a) or not self.get_user(user_b):
+            return None
+
         first, second = sorted((user_a, user_b))
-        conversation_id = uuid.uuid4().hex
+        new_id = uuid.uuid4().hex
 
         with self._write_lock:
             conn = self._connect()
-
             try:
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT OR IGNORE INTO conversations
                     (conversation_id, user_a, user_b, created_at)
                     VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        conversation_id,
-                        first,
-                        second,
-                        time.time()
-                    )
-                )
+                """, (new_id, first, second, time.time()))
 
                 conn.commit()
 
-                row = conn.execute(
-                    """
+                row = conn.execute("""
                     SELECT conversation_id
                     FROM conversations
                     WHERE user_a = ? AND user_b = ?
-                    """,
-                    (first, second)
-                ).fetchone()
+                """, (first, second)).fetchone()
 
                 return row["conversation_id"] if row else None
-
             finally:
                 conn.close()
 
     def user_conversations(self, user_id):
         conn = self._connect()
-
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT *
                 FROM conversations
                 WHERE user_a = ? OR user_b = ?
                 ORDER BY created_at DESC
-                """,
-                (user_id, user_id)
-            ).fetchall()
-
+            """, (user_id, user_id)).fetchall()
             return [dict(row) for row in rows]
-
         finally:
             conn.close()
 
     def conversation_allowed(self, conversation_id, user_id):
         conn = self._connect()
-
         try:
-            row = conn.execute(
-                """
+            row = conn.execute("""
                 SELECT 1 FROM conversations
                 WHERE conversation_id = ?
                 AND (user_a = ? OR user_b = ?)
-                """,
-                (conversation_id, user_id, user_id)
-            ).fetchone()
-
+            """, (conversation_id, user_id, user_id)).fetchone()
             return row is not None
-
         finally:
             conn.close()
 
@@ -424,17 +373,12 @@ class ChatDB:
 
         with self._write_lock:
             conn = self._connect()
-
             try:
-                cur = conn.execute(
-                    """
+                cur = conn.execute("""
                     INSERT INTO messages
                     (sender, body, created_at, conversation_id)
                     VALUES (?, ?, ?, ?)
-                    """,
-                    (sender, body, ts, conversation_id)
-                )
-
+                """, (sender, body, ts, conversation_id))
                 conn.commit()
 
                 return {
@@ -444,20 +388,16 @@ class ChatDB:
                     "ts": ts,
                     "conversation_id": conversation_id
                 }
-
             finally:
                 conn.close()
 
     def max_id(self):
         conn = self._connect()
-
         try:
             row = conn.execute(
                 "SELECT MAX(id) FROM messages"
             ).fetchone()
-
             return row[0] or 0
-
         finally:
             conn.close()
 
@@ -471,56 +411,39 @@ class ChatDB:
             params.append(int(before))
 
         params.append(limit + 1)
-
         conn = self._connect()
 
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT id, sender, body, created_at, conversation_id
                 FROM messages
-                """ + where + """
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                params
-            ).fetchall()
-
+            """ + where + """
+                ORDER BY id DESC LIMIT ?
+            """, params).fetchall()
         finally:
             conn.close()
 
-        has_more = len(rows) > limit
+        more = len(rows) > limit
         rows = rows[:limit]
         rows.reverse()
-
-        return [self._message_dict(row) for row in rows], has_more
+        return [self._message_dict(row) for row in rows], more
 
     def since(self, after_id, limit=200):
         limit = max(1, min(int(limit), 200))
-
         conn = self._connect()
 
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT id, sender, body, created_at, conversation_id
                 FROM messages
                 WHERE id > ? AND conversation_id = 'global'
-                ORDER BY id ASC
-                LIMIT ?
-                """,
-                (int(after_id), limit + 1)
-            ).fetchall()
-
+                ORDER BY id ASC LIMIT ?
+            """, (int(after_id), limit + 1)).fetchall()
         finally:
             conn.close()
 
-        has_more = len(rows) > limit
-
-        return [
-            self._message_dict(row)
-            for row in rows[:limit]
-        ], has_more
+        more = len(rows) > limit
+        return [self._message_dict(row) for row in rows[:limit]], more
 
     def private_history(self, conversation_id, before=None, limit=50):
         limit = max(1, min(int(limit), 200))
@@ -532,49 +455,35 @@ class ChatDB:
             params.append(int(before))
 
         params.append(limit + 1)
-
         conn = self._connect()
 
         try:
-            rows = conn.execute(
-                """
+            rows = conn.execute("""
                 SELECT id, sender, body, created_at, conversation_id
                 FROM messages
-                """ + where + """
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                params
-            ).fetchall()
-
+            """ + where + """
+                ORDER BY id DESC LIMIT ?
+            """, params).fetchall()
         finally:
             conn.close()
 
-        has_more = len(rows) > limit
+        more = len(rows) > limit
         rows = rows[:limit]
         rows.reverse()
-
-        return [self._message_dict(row) for row in rows], has_more
+        return [self._message_dict(row) for row in rows], more
 
     def clear_messages(self, conversation_id=None):
         with self._write_lock:
             conn = self._connect()
-
             try:
                 if conversation_id is None:
                     cur = conn.execute("DELETE FROM messages")
                 else:
-                    cur = conn.execute(
-                        """
-                        DELETE FROM messages
-                        WHERE conversation_id = ?
-                        """,
-                        (conversation_id,)
-                    )
-
+                    cur = conn.execute("""
+                        DELETE FROM messages WHERE conversation_id = ?
+                    """, (conversation_id,))
                 conn.commit()
                 return cur.rowcount
-
             finally:
                 conn.close()
 
@@ -587,32 +496,33 @@ class ChatDB:
         name,
         stored_name,
         size,
-        uploaded_at=None
+        uploaded_at=None,
+        conversation_id="",
+        sender_id="",
+        recipient_id=""
     ):
         uploaded_at = uploaded_at or time.time()
 
         with self._write_lock:
             conn = self._connect()
-
             try:
-                conn.execute(
-                    """
+                conn.execute("""
                     INSERT INTO files
-                    (id, sender, name, stored_name, size, uploaded_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        file_id,
-                        sender,
-                        name,
-                        stored_name,
-                        int(size),
-                        uploaded_at
-                    )
-                )
-
+                    (id, sender, name, stored_name, size, uploaded_at,
+                     conversation_id, sender_id, recipient_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    file_id,
+                    sender,
+                    name,
+                    stored_name,
+                    int(size),
+                    uploaded_at,
+                    conversation_id,
+                    sender_id,
+                    recipient_id
+                ))
                 conn.commit()
-
             finally:
                 conn.close()
 
@@ -621,55 +531,72 @@ class ChatDB:
             "sender": sender,
             "name": name,
             "size": int(size),
-            "uploaded_at": uploaded_at
+            "uploaded_at": uploaded_at,
+            "conversation_id": conversation_id,
+            "sender_id": sender_id,
+            "recipient_id": recipient_id
         }
 
     def get_file(self, file_id):
         conn = self._connect()
-
         try:
             row = conn.execute(
                 "SELECT * FROM files WHERE id = ?",
                 (file_id,)
             ).fetchone()
-
             return dict(row) if row else None
-
         finally:
             conn.close()
 
-    def file_history(self, limit=100):
-        limit = max(1, min(int(limit), 200))
+    def file_allowed(self, file_id, user_id):
         conn = self._connect()
-
         try:
-            rows = conn.execute(
-                """
+            row = conn.execute("""
+                SELECT 1 FROM files
+                WHERE id = ?
+                AND (sender_id = ? OR recipient_id = ?)
+            """, (file_id, user_id, user_id)).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+
+    def file_history(self, limit=100, conversation_id=None, user_id=None):
+        limit = max(1, min(int(limit), 200))
+        params = []
+        where = []
+
+        if conversation_id:
+            where.append("conversation_id = ?")
+            params.append(conversation_id)
+
+        if user_id:
+            where.append("(sender_id = ? OR recipient_id = ?)")
+            params.extend([user_id, user_id])
+
+        clause = ("WHERE " + " AND ".join(where)) if where else ""
+        params.append(limit)
+
+        conn = self._connect()
+        try:
+            rows = conn.execute("""
                 SELECT * FROM files
-                ORDER BY uploaded_at DESC
-                LIMIT ?
-                """,
-                (limit,)
-            ).fetchall()
-
+            """ + clause + """
+                ORDER BY uploaded_at DESC LIMIT ?
+            """, params).fetchall()
             return [self._file_dict(row) for row in rows]
-
         finally:
             conn.close()
 
     def delete_file(self, file_id):
         with self._write_lock:
             conn = self._connect()
-
             try:
                 cur = conn.execute(
                     "DELETE FROM files WHERE id = ?",
                     (file_id,)
                 )
-
                 conn.commit()
                 return cur.rowcount > 0
-
             finally:
                 conn.close()
 
@@ -677,21 +604,16 @@ class ChatDB:
 
     def dashboard_stats(self):
         conn = self._connect()
-
         try:
-            messages = conn.execute(
-                """
+            messages = conn.execute("""
                 SELECT COUNT(*) FROM messages
                 WHERE conversation_id = 'global'
-                """
-            ).fetchone()[0]
+            """).fetchone()[0]
 
-            files = conn.execute(
-                """
+            files = conn.execute("""
                 SELECT COUNT(*), COALESCE(SUM(size), 0)
                 FROM files
-                """
-            ).fetchone()
+            """).fetchone()
 
             users = conn.execute(
                 "SELECT COUNT(*) FROM users"
@@ -712,6 +634,5 @@ class ChatDB:
                 "users": int(users or 0),
                 "banned_users": int(banned or 0)
             }
-
         finally:
             conn.close()
