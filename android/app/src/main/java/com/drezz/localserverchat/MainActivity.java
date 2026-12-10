@@ -10,6 +10,9 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 
 public class MainActivity extends Activity {
 
@@ -50,6 +53,37 @@ public class MainActivity extends Activity {
         urlView.setTextIsSelectable(true);
         urlView.setPadding(0, 0, 0, pad);
         root.addView(urlView);
+
+        Button copyLinkBtn = new Button(this);
+copyLinkBtn.setText("Salin Link");
+
+copyLinkBtn.setOnClickListener(v -> {
+    if (!ServerService.running) {
+        Toast.makeText(this, "Nyalakan server dulu", Toast.LENGTH_SHORT).show();
+        return;
+    }
+
+    String ip = NetworkUtils.getLocalIp();
+
+    if (ip == null) {
+        Toast.makeText(this, "IP lokal tidak ditemukan", Toast.LENGTH_SHORT).show();
+        return;
+    }
+
+    String link = "http://" + ip + ":" + ServerService.PORT;
+
+    ClipboardManager clipboard =
+        (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+
+    if (clipboard != null) {
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText("Link Drezz Chat", link)
+        );
+        Toast.makeText(this, "Link berhasil disalin", Toast.LENGTH_SHORT).show();
+    }
+});
+
+root.addView(copyLinkBtn);
 
         Button chatBtn = new Button(this);
         chatBtn.setText("Buka Chat (Host)");
