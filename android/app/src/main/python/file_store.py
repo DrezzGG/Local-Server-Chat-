@@ -1,165 +1,138 @@
-"""Secure file storage with configurable upload limits."""
+"""Safe file storage for Drezz Local Server-Chat."""
 
 import os
-import re
-import time
 import uuid
 import threading
-import shutil
+import time
 
 from werkzeug.utils import secure_filename
 
 
 CHUNK_SIZE = 256 * 1024
-FILE_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 
 
 class FileStore:
     def __init__(self, data_dir, max_file_size=None):
-        self.directory = os.path.join(data_dir, "uploads")
-        os.makedirs(self.directory, exist_ok=True)
-
-        self.lock = threading.RLock()
-        self.max_file_size = (
-            int(max_file_size) if max_file_size else None
+        self.data_dir = os.path.abspath(
+            os.path.join(data_dir, "uploads")
         )
+        os.makedirs(self.data_dir, exist_ok=True)
+
+        self._lock = threading.RLock()
+        self.max_file_size = max_file_size
 
     def set_limit_mb(self, megabytes):
-        value = int(megabytes)
+        megabytes = int(megabytes)
 
-        if value < 0:
-            raise ValueError("Limit tidak boleh negatif.")
-
-        with self.lock:
-            self.max_file_size = value * 1024 * 1024 if value else None
-
-        return self.max_file_size
+        with self._lock:
+            self.max_file_size = (
+                None if megabytes == 0
+                else megabytes * 1024 * 1024
+            )
 
     def get_limit(self):
-        with self.lock:
+        with self._lock:
             return self.max_file_size
 
     def save(self, uploaded_file):
-        if uploaded_file is None:
-            raise ValueError("File tidak ditemukan.")
-
         original_name = secure_filename(
-            uploaded_file.filename or ""
+            uploaded_file.filename or "file"
         )
 
         if not original_name:
-            raise ValueError("Nama file tidak valid.")
+            original_name = "file"
 
         file_id = uuid.uuid4().hex
-        extension = os.path.splitext(original_name)[1][:20]
-        filename = file_id + extension
-        path = os.path.join(self.directory, filename)
+        stored_name = file_id
+        destination = os.path.join(
+            self.data_dir,
+            stored_name
+        )
 
-        size = 0
+        total = 0
+        limit = self.get_limit()
 
-        with self.lock:
-            limit = self.max_file_size
+        try:
+            with open(destination, "wb") as output:
+                while True:
+                    chunk = uploaded_file.stream.read(CHUNK_SIZE)
 
+                    if not chunk:
+                        break
+
+                    total += len(chunk)
+
+                    if limit is not None and total > limit:
+                        raise ValueError(
+                            "File melebihi batas upload."
+                        )
+
+                    output.write(chunk)
+
+            if total == 0:
+                raise ValueError("File kosong tidak dapat diunggah.")
+
+            return {
+                "id": file_id,
+                "name": original_name,
+                "stored_name": stored_name,
+                "size": total,
+                "uploaded_at": time.time()
+            }
+
+        except Exception:
             try:
-                with open(path, "xb") as output:
-                    while True:
-                        chunk = uploaded_file.stream.read(CHUNK_SIZE)
+                if os.path.exists(destination):
+                    os.remove(destination)
+            except OSError:
+                pass
 
-                        if not chunk:
-                            break
-
-                        size += len(chunk)
-
-                        if limit is not None and size > limit:
-                            raise ValueError(
-                                "Ukuran file melewati batas upload."
-                            )
-
-                        output.write(chunk)
-
-                if size == 0:
-                    raise ValueError("File kosong.")
-
-                return {
-                    "id": file_id,
-                    "name": original_name,
-                    "size": size,
-                    "uploaded_at": int(time.time())
-                }
-
-            except Exception:
-                try:
-                    if os.path.exists(path):
-                        os.remove(path)
-                except OSError:
-                    pass
-                raise
+            raise
 
     def get_path(self, file_id):
         if not isinstance(file_id, str):
             return None
 
-        if not FILE_ID_PATTERN.fullmatch(file_id):
+        if len(file_id) != 32:
             return None
 
-        with self.lock:
-            try:
-                for filename in os.listdir(self.directory):
-                    if filename == file_id or filename.startswith(
-                        file_id + "."
-                    ):
-                        path = os.path.join(self.directory, filename)
+        if any(c not in "0123456789abcdef" for c in file_id):
+            return None
 
-                        if os.path.isfile(path):
-                            return path
-            except OSError:
-                return None
+        path = os.path.join(self.data_dir, file_id)
 
-        return None
+        with self._lock:
+            return path if os.path.isfile(path) else None
 
     def get_size(self):
         total = 0
 
-        with self.lock:
+        with self._lock:
             try:
-                for filename in os.listdir(self.directory):
-                    path = os.path.join(self.directory, filename)
+                for name in os.listdir(self.data_dir):
+                    path = os.path.join(self.data_dir, name)
 
                     if os.path.isfile(path):
-                        try:
-                            total += os.path.getsize(path)
-                        except OSError:
-                            pass
+                        total += os.path.getsize(path)
             except OSError:
                 pass
 
         return total
 
     def get_storage_info(self):
-        try:
-            usage = shutil.disk_usage(self.directory)
-
-            return {
-                "used": self.get_size(),
-                "free": usage.free,
-                "total": usage.total
-            }
-        except OSError:
-            return {
-                "used": self.get_size(),
-                "free": 0,
-                "total": 0
-            }
+        return {
+            "files_bytes": self.get_size(),
+            "limit_bytes": self.get_limit()
+        }
 
     def delete(self, file_id):
-        with self.lock:
-            path = self.get_path(file_id)
+        path = self.get_path(file_id)
 
-            if not path:
-                return False
+        if not path:
+            return False
 
-            try:
-                os.remove(path)
-                return True
-            except OSError:
-                return False
+        try:
+            os.remove(path)
+            return True
+        except OSError:
+            return False
