@@ -69,6 +69,7 @@ chaquopy {
         pip {
             install "flask"
             install "flask-sock"
+            install "segno"
         }
     }
 }
