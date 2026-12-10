@@ -1,20 +1,16 @@
-
 import json
 import os
 import threading
 import time
 
-from flask import (
-    Flask, Response, jsonify, request, send_file
-)
+from flask import Flask, Response, jsonify, request, send_file
 from flask_sock import Sock
 from simple_websocket import ConnectionClosed
-from werkzeug.exceptions import RequestEntityTooLarge
 
 from chat_db import ChatDB
 from chat_hub import MAX_TEXT, ChatHub, Client, validate_username
 from chat_ui import CHAT_HTML
-from file_store import FileStore, MAX_FILE_SIZE
+from file_store import FileStore
 
 
 HTML = """<!doctype html>
@@ -69,7 +65,6 @@ def create_app(data_dir):
 
     app.config["STARTED_AT"] = time.time()
     app.config["DATA_DIR"] = data_dir
-    app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_SIZE + (1024 * 1024)
     app.config["SOCK_SERVER_OPTIONS"] = {"ping_interval": 25}
 
     sock = Sock(app)
@@ -78,15 +73,7 @@ def create_app(data_dir):
     hub = ChatHub()
 
     app.extensions["chat_hub"] = hub
-
     publish_lock = threading.Lock()
-
-    @app.errorhandler(RequestEntityTooLarge)
-    def file_too_large(error):
-        return jsonify(
-            ok=False,
-            error="Ukuran file maksimal 25 MB."
-        ), 413
 
     @app.get("/")
     def index():
@@ -126,20 +113,14 @@ def create_app(data_dir):
             has_more=has_more
         )
 
-    # Daftar file yang pernah diunggah.
     @app.get("/api/files")
     def api_file_history():
-        limit = request.args.get(
-            "limit",
-            default=100,
-            type=int
-        )
+        limit = request.args.get("limit", default=100, type=int)
 
         return jsonify(
             files=db.file_history(limit=limit)
         )
 
-    # Upload file.
     @app.post("/api/files")
     def api_upload_file():
         uploaded = request.files.get("file")
@@ -162,15 +143,10 @@ def create_app(data_dir):
 
         try:
             metadata = file_store.save(uploaded)
-
-            stored_path = file_store.get_path(
-                metadata["id"]
-            )
+            stored_path = file_store.get_path(metadata["id"])
 
             if stored_path is None:
-                raise RuntimeError(
-                    "File gagal disimpan."
-                )
+                raise RuntimeError("File gagal disimpan.")
 
             stored_name = os.path.basename(stored_path)
 
@@ -187,7 +163,6 @@ def create_app(data_dir):
                 file_store.delete(metadata["id"])
                 raise
 
-            # Beritahu seluruh klien yang sedang online.
             hub.broadcast({
                 "type": "file",
                 "file": saved
@@ -205,6 +180,13 @@ def create_app(data_dir):
                 error=str(error)
             ), 400
 
+        except OSError:
+            app.logger.exception("file storage error")
+            return jsonify(
+                ok=False,
+                error="Penyimpanan HP penuh atau tidak bisa ditulis."
+            ), 507
+
         except Exception:
             app.logger.exception("file upload error")
             return jsonify(
@@ -212,7 +194,6 @@ def create_app(data_dir):
                 error="Upload gagal karena kesalahan server."
             ), 500
 
-    # Download file berdasarkan ID, bukan nama/path dari pengguna.
     @app.get("/api/files/<file_id>")
     def api_download_file(file_id):
         metadata = db.get_file(file_id)
@@ -260,33 +241,24 @@ def create_app(data_dir):
                         })
                         continue
 
-                    name = validate_username(
-                        data.get("username")
-                    )
+                    name = validate_username(data.get("username"))
 
                     if name is None:
                         client.send({
                             "type": "error",
                             "code": "invalid_username",
-                            "message": (
-                                "Username harus 2-24 karakter."
-                            )
+                            "message": "Username harus 2-24 karakter."
                         })
                         continue
 
-                    last_id = _to_int(
-                        data.get("last_id"),
-                        0
-                    )
+                    last_id = _to_int(data.get("last_id"), 0)
 
                     with client.lock:
                         if not hub.claim(client, name):
                             client.send({
                                 "type": "error",
                                 "code": "username_taken",
-                                "message": (
-                                    "Username sedang dipakai."
-                                )
+                                "message": "Username sedang dipakai."
                             })
                             continue
 
@@ -344,17 +316,13 @@ def create_app(data_dir):
                             "type": "error",
                             "code": "message_too_long",
                             "message": (
-                                "Pesan maksimal %d karakter."
-                                % MAX_TEXT
+                                "Pesan maksimal %d karakter." % MAX_TEXT
                             )
                         })
                         continue
 
                     with publish_lock:
-                        msg = db.add_message(
-                            client.username,
-                            text
-                        )
+                        msg = db.add_message(client.username, text)
 
                         hub.broadcast({
                             "type": "message",
