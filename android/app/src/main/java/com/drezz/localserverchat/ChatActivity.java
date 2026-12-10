@@ -2,41 +2,148 @@ package com.drezz.localserverchat;
 
 import android.app.Activity;
 import android.os.Bundle;
+package com.drezz.localserverchat;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
 import android.view.ViewGroup;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
-/**
- * Chat untuk host Android. Memuat halaman chat yang sama dengan yang dipakai
- * browser lain lewat loopback, jadi host ikut chat lewat WebSocket yang sama.
- */
 public class ChatActivity extends Activity {
 
+    private static final int FILE_CHOOSER_REQUEST = 1201;
+
     private WebView webView;
+    private ValueCallback<Uri[]> fileCallback;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         webView = new WebView(this);
+
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true); // localStorage untuk simpan username
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowFileAccess(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(false);
+        settings.setSupportMultipleWindows(false);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
+        settings.setDefaultTextEncodingName("UTF-8");
+
         webView.setWebViewClient(new WebViewClient());
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(
+                    WebView view,
+                    ValueCallback<Uri[]> callback,
+                    FileChooserParams params
+            ) {
+                if (fileCallback != null) {
+                    fileCallback.onReceiveValue(null);
+                }
+
+                fileCallback = callback;
+
+                Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.putExtra(
+                        Intent.EXTRA_ALLOW_MULTIPLE,
+                        params.getMode() ==
+                                FileChooserParams.MODE_OPEN_MULTIPLE
+                );
+
+                try {
+                    startActivityForResult(
+                            Intent.createChooser(
+                                    intent,
+                                    "Pilih file"
+                            ),
+                            FILE_CHOOSER_REQUEST
+                    );
+                } catch (Exception error) {
+                    fileCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+
+                return true;
+            }
+        });
 
         setContentView(webView);
 
-        // restoreState() bisa mengembalikan null (tidak ada halaman tersimpan):
-        // kalau begitu, muat ulang dari awal supaya layar tidak kosong.
-        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
-            webView.loadUrl("http://127.0.0.1:" + ServerService.PORT + "/?as=host");
+        if (savedInstanceState == null ||
+                webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(
+                    "http://127.0.0.1:" +
+                    ServerService.PORT +
+                    "/?as=host"
+            );
+        }
+    }
+
+    @Override
+    protected void onActivityResult(
+            int requestCode,
+            int resultCode,
+            Intent data
+    ) {
+        super.onActivityResult(requestCode, resultCode, data);
+
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            if (fileCallback == null) return;
+
+            Uri[] results = null;
+
+            if (resultCode == RESULT_OK && data != null) {
+                if (data.getClipData() != null) {
+                    int count = data.getClipData().getItemCount();
+                    results = new Uri[count];
+
+                    for (int i = 0; i < count; i++) {
+                        results[i] =
+                                data.getClipData()
+                                        .getItemAt(i)
+                                        .getUri();
+                    }
+                } else if (data.getData() != null) {
+                    results = new Uri[]{
+                            data.getData()
+                    };
+                }
+            }
+
+            fileCallback.onReceiveValue(results);
+            fileCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+        } else {
+            super.onBackPressed();
         }
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
+
         if (webView != null) {
             webView.saveState(outState);
         }
@@ -44,15 +151,24 @@ public class ChatActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (fileCallback != null) {
+            fileCallback.onReceiveValue(null);
+            fileCallback = null;
+        }
+
         if (webView != null) {
-            ViewGroup parent = (ViewGroup) webView.getParent();
+            ViewGroup parent =
+                    (ViewGroup) webView.getParent();
+
             if (parent != null) {
                 parent.removeView(webView);
             }
+
             webView.stopLoading();
             webView.destroy();
             webView = null;
         }
+
         super.onDestroy();
     }
 }
