@@ -19,13 +19,14 @@ public class ServerService extends Service {
 
     public static final String ACTION_START =
             "com.drezz.localserverchat.START";
+
     public static final String ACTION_STOP =
             "com.drezz.localserverchat.STOP";
 
     public static final int PORT = 8080;
 
     private static final String CHANNEL_ID = "server_channel";
-    private static final int NOTIF_ID = 1;
+    private static final int NOTIFICATION_ID = 1;
 
     public static volatile boolean running = false;
     public static volatile boolean starting = false;
@@ -48,47 +49,70 @@ public class ServerService extends Service {
         String action = intent != null ? intent.getAction() : null;
 
         if (ACTION_START.equals(action)) {
-            startForeground(
-                    NOTIF_ID,
-                    buildNotification("Menyalakan server...")
-            );
-
-            if (!running && !starting) {
-                starting = true;
-                lastMessage = "Menyalakan server...";
-
-                executeSafely(this::startServerTask);
-            }
-
+            handleStart(startId);
         } else if (ACTION_STOP.equals(action)) {
-            lastMessage = "Mematikan server...";
-
-            executeSafely(() -> {
-                try {
-                    PythonBridge.stop();
-                } catch (Throwable error) {
-                    lastMessage = "Server dihentikan";
-                }
-
-                running = false;
-                starting = false;
-                lastMessage = "Server mati";
-
-                releaseLocks();
-                stopForeground(true);
-                stopSelfResult(startId);
-            });
+            handleStop(startId);
         }
 
         return START_NOT_STICKY;
     }
 
+    private void handleStart(int startId) {
+        if (running || starting) {
+            updateNotification(
+                    running ? "Server aktif" : "Server sedang menyala..."
+            );
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification("Menyalakan server...")
+            );
+        } else {
+            startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification("Menyalakan server...")
+            );
+        }
+
+        starting = true;
+        lastMessage = "Menyalakan server...";
+
+        executeSafely(this::startServerTask);
+    }
+
+    private void handleStop(int startId) {
+        lastMessage = "Mematikan server...";
+
+        executeSafely(() -> {
+            try {
+                PythonBridge.stop();
+            } catch (Throwable error) {
+                lastMessage = "Server dihentikan";
+            }
+
+            running = false;
+            starting = false;
+            lastMessage = "Server mati";
+
+            releaseLocks();
+            stopForeground(true);
+            stopSelfResult(startId);
+        });
+    }
+
     private void executeSafely(Runnable task) {
         try {
             worker.execute(task);
-        } catch (RejectedExecutionException ignored) {
-            lastMessage = "Service tidak tersedia";
+        } catch (RejectedExecutionException error) {
             starting = false;
+            running = false;
+            lastMessage = "Service tidak tersedia";
+            releaseLocks();
+            stopForeground(true);
+            stopSelf();
         }
     }
 
@@ -96,7 +120,6 @@ public class ServerService extends Service {
         try {
             acquireLocks();
 
-            // Gunakan penyimpanan internal aplikasi.
             File dataDir = getFilesDir();
 
             if (dataDir == null || !dataDir.exists()) {
@@ -105,29 +128,47 @@ public class ServerService extends Service {
                 );
             }
 
-            PythonBridge.start(
+            String result = PythonBridge.start(
                     getApplicationContext(),
                     PORT,
                     dataDir.getAbsolutePath()
             );
 
+            if (!PythonBridge.isRunning()) {
+                throw new IllegalStateException(
+                        result != null && !result.trim().isEmpty()
+                                ? result
+                                : "Python server gagal berjalan"
+                );
+            }
+
             running = true;
 
             String ip = NetworkUtils.getLocalIp();
 
-            String url = "http://" +
-                    (ip != null ? ip : "IP-tidak-ketemu") +
-                    ":" + PORT;
+            String address = ip != null
+                    ? ip
+                    : "IP tidak ditemukan";
 
-            lastMessage = "Server jalan di " + url;
+            lastMessage = "Server aktif di http://" +
+                    address + ":" + PORT;
+
             updateNotification(lastMessage);
 
         } catch (Throwable error) {
             running = false;
 
             String message = error.getMessage();
+
             lastMessage = "Gagal start: " +
-                    (message != null ? message : error.getClass().getSimpleName());
+                    (message != null
+                            ? message
+                            : error.getClass().getSimpleName());
+
+            try {
+                PythonBridge.stop();
+            } catch (Throwable ignored) {
+            }
 
             releaseLocks();
             stopForeground(true);
@@ -139,27 +180,31 @@ public class ServerService extends Service {
     }
 
     private void acquireLocks() {
-        PowerManager pm =
+        PowerManager powerManager =
                 (PowerManager) getSystemService(POWER_SERVICE);
 
-        if (pm != null && wakeLock == null) {
-            wakeLock = pm.newWakeLock(
+        if (powerManager != null &&
+                (wakeLock == null || !wakeLock.isHeld())) {
+
+            wakeLock = powerManager.newWakeLock(
                     PowerManager.PARTIAL_WAKE_LOCK,
-                    "DrezzServerChat:wake"
+                    "DrezzServerChat:WakeLock"
             );
 
             wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
 
-        WifiManager wm =
+        WifiManager wifiManager =
                 (WifiManager) getApplicationContext()
                         .getSystemService(WIFI_SERVICE);
 
-        if (wm != null && wifiLock == null) {
-            wifiLock = wm.createWifiLock(
+        if (wifiManager != null &&
+                (wifiLock == null || !wifiLock.isHeld())) {
+
+            wifiLock = wifiManager.createWifiLock(
                     WifiManager.WIFI_MODE_FULL_HIGH_PERF,
-                    "DrezzServerChat:wifi"
+                    "DrezzServerChat:WifiLock"
             );
 
             wifiLock.setReferenceCounted(false);
@@ -187,27 +232,31 @@ public class ServerService extends Service {
     }
 
     private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationManager nm =
-                    (NotificationManager) getSystemService(
-                            NOTIFICATION_SERVICE
-                    );
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
 
-            if (nm != null) {
-                NotificationChannel channel =
-                        new NotificationChannel(
-                                CHANNEL_ID,
-                                "Drezz Server",
-                                NotificationManager.IMPORTANCE_LOW
-                        );
-
-                channel.setDescription(
-                        "Status Drezz Local Server-Chat"
+        NotificationManager manager =
+                (NotificationManager) getSystemService(
+                        NOTIFICATION_SERVICE
                 );
 
-                nm.createNotificationChannel(channel);
-            }
+        if (manager == null) {
+            return;
         }
+
+        NotificationChannel channel =
+                new NotificationChannel(
+                        CHANNEL_ID,
+                        "Drezz Server",
+                        NotificationManager.IMPORTANCE_LOW
+                );
+
+        channel.setDescription(
+                "Status Drezz Local Server-Chat"
+        );
+
+        manager.createNotificationChannel(channel);
     }
 
     private Notification buildNotification(String message) {
@@ -229,13 +278,16 @@ public class ServerService extends Service {
     }
 
     private void updateNotification(String message) {
-        NotificationManager nm =
+        NotificationManager manager =
                 (NotificationManager) getSystemService(
                         NOTIFICATION_SERVICE
                 );
 
-        if (nm != null) {
-            nm.notify(NOTIF_ID, buildNotification(message));
+        if (manager != null) {
+            manager.notify(
+                    NOTIFICATION_ID,
+                    buildNotification(message)
+            );
         }
     }
 
@@ -248,6 +300,7 @@ public class ServerService extends Service {
 
         running = false;
         starting = false;
+        lastMessage = "Server mati";
 
         releaseLocks();
         worker.shutdown();
@@ -259,4 +312,4 @@ public class ServerService extends Service {
     public IBinder onBind(Intent intent) {
         return null;
     }
-            }
+    }
