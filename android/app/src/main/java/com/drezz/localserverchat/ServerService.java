@@ -1,4 +1,3 @@
-
 package com.drezz.localserverchat;
 
 import android.app.Notification;
@@ -7,17 +6,22 @@ import android.app.NotificationManager;
 import android.app.Service;
 import android.content.Intent;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 
 import java.io.File;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 
 public class ServerService extends Service {
 
-    public static final String ACTION_START = "com.drezz.localserverchat.START";
-    public static final String ACTION_STOP = "com.drezz.localserverchat.STOP";
+    public static final String ACTION_START =
+            "com.drezz.localserverchat.START";
+    public static final String ACTION_STOP =
+            "com.drezz.localserverchat.STOP";
+
     public static final int PORT = 8080;
 
     private static final String CHANNEL_ID = "server_channel";
@@ -27,31 +31,43 @@ public class ServerService extends Service {
     public static volatile boolean starting = false;
     public static volatile String lastMessage = "Server mati";
 
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker =
+            Executors.newSingleThreadExecutor();
 
     private PowerManager.WakeLock wakeLock;
     private WifiManager.WifiLock wifiLock;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent != null ? intent.getAction() : null;
 
         if (ACTION_START.equals(action)) {
-            startForeground(NOTIF_ID, buildNotification("Menyalakan server..."));
+            startForeground(
+                    NOTIF_ID,
+                    buildNotification("Menyalakan server...")
+            );
 
             if (!running && !starting) {
                 starting = true;
                 lastMessage = "Menyalakan server...";
-                worker.execute(this::startServerTask);
+
+                executeSafely(this::startServerTask);
             }
 
         } else if (ACTION_STOP.equals(action)) {
             lastMessage = "Mematikan server...";
 
-            worker.execute(() -> {
+            executeSafely(() -> {
                 try {
                     PythonBridge.stop();
-                } catch (Throwable ignored) {
+                } catch (Throwable error) {
+                    lastMessage = "Server dihentikan";
                 }
 
                 running = false;
@@ -67,20 +83,38 @@ public class ServerService extends Service {
         return START_NOT_STICKY;
     }
 
+    private void executeSafely(Runnable task) {
+        try {
+            worker.execute(task);
+        } catch (RejectedExecutionException ignored) {
+            lastMessage = "Service tidak tersedia";
+            starting = false;
+        }
+    }
+
     private void startServerTask() {
         try {
             acquireLocks();
 
-            File dir = getExternalFilesDir(null);
-            if (dir == null) {
-                dir = getFilesDir();
+            // Gunakan penyimpanan internal aplikasi.
+            File dataDir = getFilesDir();
+
+            if (dataDir == null || !dataDir.exists()) {
+                throw new IllegalStateException(
+                        "Penyimpanan internal tidak tersedia"
+                );
             }
 
-            PythonBridge.start(this, PORT, dir.getAbsolutePath());
+            PythonBridge.start(
+                    getApplicationContext(),
+                    PORT,
+                    dataDir.getAbsolutePath()
+            );
 
             running = true;
 
             String ip = NetworkUtils.getLocalIp();
+
             String url = "http://" +
                     (ip != null ? ip : "IP-tidak-ketemu") +
                     ":" + PORT;
@@ -88,9 +122,12 @@ public class ServerService extends Service {
             lastMessage = "Server jalan di " + url;
             updateNotification(lastMessage);
 
-        } catch (Throwable t) {
+        } catch (Throwable error) {
             running = false;
-            lastMessage = "Gagal start: " + t.getMessage();
+
+            String message = error.getMessage();
+            lastMessage = "Gagal start: " +
+                    (message != null ? message : error.getClass().getSimpleName());
 
             releaseLocks();
             stopForeground(true);
@@ -110,6 +147,8 @@ public class ServerService extends Service {
                     PowerManager.PARTIAL_WAKE_LOCK,
                     "DrezzServerChat:wake"
             );
+
+            wakeLock.setReferenceCounted(false);
             wakeLock.acquire();
         }
 
@@ -122,46 +161,78 @@ public class ServerService extends Service {
                     WifiManager.WIFI_MODE_FULL_HIGH_PERF,
                     "DrezzServerChat:wifi"
             );
+
+            wifiLock.setReferenceCounted(false);
             wifiLock.acquire();
         }
     }
 
     private void releaseLocks() {
-        if (wakeLock != null && wakeLock.isHeld()) {
-            wakeLock.release();
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Throwable ignored) {
         }
 
-        if (wifiLock != null && wifiLock.isHeld()) {
-            wifiLock.release();
+        try {
+            if (wifiLock != null && wifiLock.isHeld()) {
+                wifiLock.release();
+            }
+        } catch (Throwable ignored) {
         }
 
         wakeLock = null;
         wifiLock = null;
     }
 
-    private Notification buildNotification(String message) {
-        NotificationManager nm =
-                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationManager nm =
+                    (NotificationManager) getSystemService(
+                            NOTIFICATION_SERVICE
+                    );
 
-        if (nm != null) {
-            nm.createNotificationChannel(new NotificationChannel(
-                    CHANNEL_ID,
-                    "Server",
-                    NotificationManager.IMPORTANCE_LOW
-            ));
+            if (nm != null) {
+                NotificationChannel channel =
+                        new NotificationChannel(
+                                CHANNEL_ID,
+                                "Drezz Server",
+                                NotificationManager.IMPORTANCE_LOW
+                        );
+
+                channel.setDescription(
+                        "Status Drezz Local Server-Chat"
+                );
+
+                nm.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private Notification buildNotification(String message) {
+        Notification.Builder builder;
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
         }
 
-        return new Notification.Builder(this, CHANNEL_ID)
+        return builder
                 .setContentTitle("Drezz Local Server-Chat")
                 .setContentText(message)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
                 .setOngoing(true)
+                .setOnlyAlertOnce(true)
                 .build();
     }
 
     private void updateNotification(String message) {
         NotificationManager nm =
-                (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                (NotificationManager) getSystemService(
+                        NOTIFICATION_SERVICE
+                );
 
         if (nm != null) {
             nm.notify(NOTIF_ID, buildNotification(message));
@@ -177,6 +248,7 @@ public class ServerService extends Service {
 
         running = false;
         starting = false;
+
         releaseLocks();
         worker.shutdown();
 
@@ -187,4 +259,4 @@ public class ServerService extends Service {
     public IBinder onBind(Intent intent) {
         return null;
     }
-}
+            }
