@@ -27,9 +27,9 @@ public class ChatActivity extends Activity {
 
         setContentView(webView);
 
-        if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState);
-        } else {
+        // restoreState() bisa mengembalikan null (tidak ada halaman tersimpan):
+        // kalau begitu, muat ulang dari awal supaya layar tidak kosong.
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl("http://127.0.0.1:" + ServerService.PORT + "/?as=host");
         }
     }
@@ -55,4 +55,4 @@ public class ChatActivity extends Activity {
         }
         super.onDestroy();
     }
-  }
+}
