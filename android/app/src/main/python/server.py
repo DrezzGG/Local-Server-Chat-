@@ -2,10 +2,12 @@
 
 import json
 import os
+import re
 import shutil
 import socket
 import threading
 import time
+import secrets
 from collections import deque
 
 from flask import Flask, Response, jsonify, request, send_file
@@ -13,42 +15,48 @@ from flask_sock import Sock
 from simple_websocket import ConnectionClosed
 
 from chat_db import ChatDB
-from chat_hub import MAX_TEXT, ChatHub, Client, validate_username
+from chat_hub import ChatHub, Client
 from chat_ui import CHAT_HTML
 from file_store import FileStore
 
+try:
+    from admin_commands import AdminCommands
+except ImportError:
+    AdminCommands = None
 
-HISTORY_FIRST_LOAD = 50
-HISTORY_RESYNC_PAGE = 200
+
+MAX_TEXT = 2000
+HISTORY_LIMIT = 100
 TERMINAL_MAX_LINES = 150
 
+NAME_PATTERN = re.compile(r"^[^\x00-\x1f\x7f<>]{2,24}$")
 
-def _parse(raw):
+
+def validate_username(raw):
     if not isinstance(raw, str):
         return None
 
+    name = " ".join(raw.split())
+
+    if not NAME_PATTERN.fullmatch(name):
+        return None
+
+    return name
+
+
+def parse_json(raw):
     try:
-        obj = json.loads(raw)
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else None
     except (ValueError, TypeError):
         return None
 
-    return obj if isinstance(obj, dict) else None
 
+def format_bytes(value):
+    size = float(max(0, int(value)))
 
-def _to_int(value, default=0):
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _format_bytes(value):
-    value = max(0, int(value))
-    units = ["B", "KB", "MB", "GB", "TB"]
-    size = float(value)
-
-    for unit in units:
-        if size < 1024 or unit == units[-1]:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
             return {
                 "value": round(size, 2),
                 "unit": unit,
@@ -56,71 +64,24 @@ def _format_bytes(value):
             }
         size /= 1024
 
-    return {
-        "value": round(size, 2),
-        "unit": "TB",
-        "text": "%.2f TB" % size
-    }
 
-
-def _get_lan_ip():
-    """Mencari alamat IPv4 lokal untuk koneksi perangkat lain."""
+def get_lan_ip():
     sock = None
 
     try:
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.connect(("8.8.8.8", 80))
-        ip = sock.getsockname()[0]
+        address = sock.getsockname()[0]
 
-        if ip and not ip.startswith("127."):
-            return ip
+        if not address.startswith("127."):
+            return address
     except OSError:
         pass
     finally:
         if sock:
             sock.close()
 
-    # Fallback jika pemilihan rute utama gagal.
-    try:
-        hostname = socket.gethostname()
-        addresses = socket.getaddrinfo(
-            hostname,
-            None,
-            socket.AF_INET
-        )
-
-        for item in addresses:
-            ip = item[4][0]
-            if not ip.startswith("127."):
-                return ip
-    except OSError:
-        pass
-
     return "127.0.0.1"
-
-
-def _get_request_port():
-    return str(
-        request.environ.get("SERVER_PORT") or
-        request.host.rsplit(":", 1)[-1] or
-        "8080"
-    )
-
-
-def _get_join_address():
-    """Menggunakan IP LAN, bukan 127.0.0.1 dari WebView host."""
-    remote = request.remote_addr or ""
-    host = request.host.split(":", 1)[0]
-
-    if remote and not remote.startswith("127.") and host not in (
-        "127.0.0.1",
-        "localhost"
-    ):
-        # Jika dashboard diakses dari perangkat lain,
-        # pertahankan alamat host yang sedang digunakan.
-        return host
-
-    return _get_lan_ip()
 
 
 def create_app(data_dir):
@@ -128,34 +89,35 @@ def create_app(data_dir):
 
     started_at = time.time()
     data_dir = os.path.abspath(data_dir)
-
     os.makedirs(data_dir, exist_ok=True)
 
-    app.config["STARTED_AT"] = started_at
     app.config["DATA_DIR"] = data_dir
+    app.config["STARTED_AT"] = started_at
     app.config["MAX_CONTENT_LENGTH"] = None
     app.config["SOCK_SERVER_OPTIONS"] = {
         "ping_interval": 25
     }
 
     sock = Sock(app)
+
     db = ChatDB(data_dir)
     file_store = FileStore(data_dir)
     hub = ChatHub()
 
     app.extensions["chat_hub"] = hub
     app.extensions["chat_db"] = db
+    app.extensions["file_store"] = file_store
 
-    publish_lock = threading.Lock()
-    terminal_lock = threading.Lock()
+    publish_lock = threading.RLock()
+    terminal_lock = threading.RLock()
     terminal_logs = deque(maxlen=TERMINAL_MAX_LINES)
+
+    session_tokens = {}
+    session_lock = threading.RLock()
 
     def log_event(event, detail=""):
         entry = {
-            "time": time.strftime(
-                "%H:%M:%S",
-                time.localtime()
-            ),
+            "time": time.strftime("%H:%M:%S"),
             "event": str(event)[:80],
             "detail": str(detail)[:300]
         }
@@ -169,51 +131,112 @@ def create_app(data_dir):
             entry["detail"]
         )
 
-    def get_database_stats():
-        try:
-            result = db.dashboard_stats()
+    def clear_terminal():
+        with terminal_lock:
+            terminal_logs.clear()
 
-            if isinstance(result, dict):
-                return result
-        except Exception:
-            app.logger.exception("database stats error")
-
+    def get_online_user_ids():
         return {
-            "messages": 0,
-            "files": 0,
-            "file_bytes": 0,
-            "database_bytes": 0
+            user.get("user_id")
+            for user in hub.online_users()
         }
 
-    def get_storage_stats():
+    def get_users():
+        online = get_online_user_ids()
+        result = []
+
+        for user in db.user_list():
+            result.append({
+                "user_id": user["user_id"],
+                "username": user["username"],
+                "online": user["user_id"] in online,
+                "last_seen": user["last_seen"]
+            })
+
+        return result
+
+    def send_users():
+        hub.broadcast({
+            "type": "user_status"
+        })
+
+    def get_stats():
+        try:
+            return db.dashboard_stats()
+        except Exception:
+            app.logger.exception("Dashboard stats error")
+            return {}
+
+    def get_storage():
         try:
             usage = shutil.disk_usage(data_dir)
 
             return {
-                "total": _format_bytes(usage.total),
-                "used": _format_bytes(usage.used),
-                "free": _format_bytes(usage.free),
+                "total": format_bytes(usage.total),
+                "used": format_bytes(usage.used),
+                "free": format_bytes(usage.free),
                 "used_percent": round(
-                    (usage.used / usage.total) * 100,
-                    2
+                    usage.used / usage.total * 100, 2
                 ) if usage.total else 0
             }
         except Exception:
-            app.logger.exception("storage stats error")
+            return {}
 
-            return {
-                "total": _format_bytes(0),
-                "used": _format_bytes(0),
-                "free": _format_bytes(0),
-                "used_percent": 0
-            }
+    def send_error(client, code, message):
+        client.send({
+            "type": "error",
+            "code": code,
+            "message": message
+        })
+
+    def send_private_history(client, conversation_id):
+        messages, more = db.private_history(
+            conversation_id,
+            limit=HISTORY_LIMIT
+        )
+
+        client.send({
+            "type": "history",
+            "conversation_id": conversation_id,
+            "messages": messages,
+            "has_more": more
+        })
+
+    def make_session_token(user_id):
+        token = secrets.token_urlsafe(32)
+
+        with session_lock:
+            session_tokens[token] = user_id
+
+        return token
+
+    def resolve_session(token):
+        if not isinstance(token, str):
+            return None
+
+        with session_lock:
+            return session_tokens.get(token)
+
+    # ADMIN COMMANDS
+
+    admin = None
+
+    if AdminCommands is not None:
+        admin = AdminCommands(
+            db=db,
+            file_store=file_store,
+            stop_callback=lambda: app.extensions.get(
+                "server_stop_callback"
+            ) and app.extensions["server_stop_callback"](),
+            log_callback=log_event,
+            clear_callback=clear_terminal
+        )
+
+    app.extensions["admin_commands"] = admin
 
     @app.get("/")
     def index():
-        return Response(
-            CHAT_HTML,
-            mimetype="text/html"
-        )
+        return Response(CHAT_HTML, mimetype="text/html")
 
     @app.get("/status")
     def status():
@@ -227,20 +250,14 @@ def create_app(data_dir):
     def ping():
         return jsonify(
             ok=True,
-            app="Drezz Local Server-Chat",
             uptime_seconds=int(time.time() - started_at),
-            online=hub.online_count(),
-            data_dir=data_dir
+            online=hub.online_count()
         )
 
     @app.get("/api/dashboard")
     def dashboard():
-        database = get_database_stats()
-        storage = get_storage_stats()
-
-        lan_ip = _get_join_address()
-        port = _get_request_port()
-        join_url = "http://%s:%s" % (lan_ip, port)
+        ip = get_lan_ip()
+        port = request.environ.get("SERVER_PORT", "8080")
 
         return jsonify(
             ok=True,
@@ -249,75 +266,118 @@ def create_app(data_dir):
                 "status": "online",
                 "uptime_seconds": int(time.time() - started_at),
                 "started_at": int(started_at),
-                "host": lan_ip,
+                "host": ip,
                 "port": port
             },
             network={
-                "ip": lan_ip,
-                "join_url": join_url
+                "ip": ip,
+                "join_url": "http://%s:%s" % (ip, port)
             },
             clients=hub.stats(),
-            database=database,
-            storage=storage
+            database=get_stats(),
+            storage=get_storage()
         )
 
     @app.get("/api/terminal")
     def terminal():
         with terminal_lock:
-            entries = list(terminal_logs)
+            logs = list(terminal_logs)
 
         return jsonify(
             ok=True,
-            count=len(entries),
-            logs=entries
+            count=len(logs),
+            logs=logs
         )
+
+    @app.post("/api/admin/command")
+    def admin_command():
+        # Hanya aplikasi host lokal yang boleh menjalankan command.
+        remote = request.remote_addr or ""
+
+        if remote not in ("127.0.0.1", "::1"):
+            return jsonify(
+                ok=False,
+                message="Akses admin ditolak."
+            ), 403
+
+        if admin is None:
+            return jsonify(
+                ok=False,
+                message="Modul admin_commands.py belum tersedia."
+            ), 503
+
+        data = request.get_json(silent=True) or {}
+        command = data.get("command", "")
+
+        result = admin.execute(command)
+
+        return jsonify(result), 200 if result["ok"] else 400
 
     @app.get("/api/qr-info")
     def qr_info():
-        lan_ip = _get_join_address()
-        port = _get_request_port()
-
-        base_url = "http://%s:%s" % (lan_ip, port)
+        ip = get_lan_ip()
+        port = request.environ.get("SERVER_PORT", "8080")
+        url = "http://%s:%s" % (ip, port)
 
         return jsonify(
             ok=True,
-            url=base_url,
-            websocket="ws://%s:%s/ws" % (lan_ip, port)
+            url=url,
+            websocket="ws://%s:%s/ws" % (ip, port)
         )
 
-    @app.get("/api/history")
-    def api_history():
-        before = request.args.get("before", type=int)
-        limit = request.args.get(
-            "limit",
-            default=HISTORY_FIRST_LOAD,
-            type=int
-        )
+    # PRIVATE CHAT
 
-        messages, has_more = db.history(
-            before=before,
-            limit=limit
-        )
-
+    @app.get("/api/users")
+    def api_users():
         return jsonify(
-            messages=messages,
-            has_more=has_more
+            ok=True,
+            users=get_users()
         )
 
     @app.get("/api/files")
-    def api_file_history():
-        limit = request.args.get(
-            "limit",
-            default=100,
-            type=int
-        )
-
+    def file_history():
         return jsonify(
-            files=db.file_history(limit=limit)
+            files=db.file_history()
         )
 
     @app.post("/api/files")
-    def api_upload_file():
+    def upload_file():
+        token = request.form.get("session_token")
+        sender_id = resolve_session(token)
+
+        if not sender_id:
+            return jsonify(
+                ok=False,
+                error="Sesi tidak valid. Hubungkan ulang."
+            ), 401
+
+        sender = db.get_user(sender_id)
+
+        if not sender:
+            return jsonify(
+                ok=False,
+                error="Pengguna tidak ditemukan."
+            ), 401
+
+        recipient_id = request.form.get("recipient_id", "")
+
+        if not db.get_user(recipient_id):
+            return jsonify(
+                ok=False,
+                error="Penerima tidak ditemukan."
+            ), 404
+
+        conversation_id = db.get_or_create_conversation(
+            sender_id,
+            recipient_id
+        )
+
+        if not conversation_id:
+            return jsonify(
+                ok=False,
+                error="Percakapan tidak valid."
+            ), 400
+
         uploaded = request.files.get("file")
 
         if uploaded is None:
@@ -326,51 +386,41 @@ def create_app(data_dir):
                 error="File tidak ditemukan."
             ), 400
 
-        sender = validate_username(
-            request.form.get("sender", "")
-        )
-
-        if sender is None:
-            return jsonify(
-                ok=False,
-                error="Username tidak valid."
-            ), 400
-
         try:
             metadata = file_store.save(uploaded)
-            stored_path = file_store.get_path(metadata["id"])
+            path = file_store.get_path(metadata["id"])
 
-            if stored_path is None:
-                raise RuntimeError("File gagal disimpan.")
+            if not path:
+                raise RuntimeError("File tidak tersimpan.")
 
-            stored_name = os.path.basename(stored_path)
+            saved = db.add_file(
+                file_id=metadata["id"],
+                sender=sender["username"],
+                name=metadata["name"],
+                stored_name=os.path.basename(path),
+                size=metadata["size"],
+                uploaded_at=metadata["uploaded_at"]
+            )
 
-            try:
-                saved = db.add_file(
-                    file_id=metadata["id"],
-                    sender=sender,
-                    name=metadata["name"],
-                    stored_name=stored_name,
-                    size=metadata["size"],
-                    uploaded_at=metadata["uploaded_at"]
-                )
-            except Exception:
-                file_store.delete(metadata["id"])
-                raise
+            saved["conversation_id"] = conversation_id
+            saved["sender_id"] = sender_id
+            saved["recipient_id"] = recipient_id
 
             log_event(
                 "FILE_UPLOAD",
-                "%s mengirim %s (%s bytes)" % (
-                    sender,
-                    metadata["name"],
-                    metadata["size"]
+                "%s mengirim %s" % (
+                    sender["username"],
+                    metadata["name"]
                 )
             )
 
-            hub.broadcast({
+            payload = {
                 "type": "file",
                 "file": saved
-            })
+            }
+
+            hub.send_to_user(sender_id, payload)
+            hub.send_to_user(recipient_id, payload)
 
             return jsonify(
                 ok=True,
@@ -385,26 +435,23 @@ def create_app(data_dir):
             ), 400
 
         except OSError:
-            app.logger.exception("file storage error")
-
             return jsonify(
                 ok=False,
-                error="Penyimpanan HP penuh atau tidak bisa ditulis."
+                error="Penyimpanan HP tidak tersedia."
             ), 507
 
         except Exception:
-            app.logger.exception("file upload error")
-
+            app.logger.exception("Upload error")
             return jsonify(
                 ok=False,
-                error="Upload gagal karena kesalahan server."
+                error="Upload gagal."
             ), 500
 
     @app.get("/api/files/<file_id>")
-    def api_download_file(file_id):
+    def download_file(file_id):
         metadata = db.get_file(file_id)
 
-        if metadata is None:
+        if not metadata:
             return jsonify(
                 ok=False,
                 error="File tidak ditemukan."
@@ -412,16 +459,11 @@ def create_app(data_dir):
 
         path = file_store.get_path(file_id)
 
-        if path is None:
+        if not path:
             return jsonify(
                 ok=False,
                 error="Data file tidak tersedia."
             ), 404
-
-        log_event(
-            "FILE_DOWNLOAD",
-            metadata.get("name", file_id)
-        )
 
         return send_file(
             path,
@@ -430,195 +472,242 @@ def create_app(data_dir):
             download_name=metadata["name"]
         )
 
+    # WEBSOCKET
+
     @sock.route("/ws")
-    def ws_chat(ws):
+    def websocket_chat(ws):
         client_ip = request.remote_addr or "unknown"
         client = Client(ws, address=client_ip)
 
-        log_event(
-            "CONNECTION",
-            "Koneksi WebSocket dari " + client_ip
-        )
+        log_event("CONNECTION", client_ip)
 
         try:
             while True:
-                data = _parse(ws.receive())
+                raw = ws.receive()
+
+                if raw is None:
+                    break
+
+                data = parse_json(raw)
 
                 if data is None:
                     continue
 
                 kind = data.get("type")
 
+                # JOIN
                 if client.username is None:
                     if kind != "join":
-                        client.send({
-                            "type": "error",
-                            "code": "not_joined",
-                            "message": "Kirim join dulu."
-                        })
+                        send_error(
+                            client,
+                            "not_joined",
+                            "Silakan masuk terlebih dahulu."
+                        )
                         continue
 
-                    name = validate_username(
+                    username = validate_username(
                         data.get("username")
                     )
 
-                    if name is None:
-                        client.send({
-                            "type": "error",
-                            "code": "invalid_username",
-                            "message": "Username harus 2-24 karakter."
-                        })
+                    if username is None:
+                        send_error(
+                            client,
+                            "invalid_username",
+                            "Nama harus 2-24 karakter."
+                        )
                         continue
 
-                    last_id = _to_int(
-                        data.get("last_id"),
-                        0
+                    # Satu akun aktif per alamat IP.
+                    same_ip = any(
+                        user.get("address") == client_ip
+                        for user in hub.online_users()
                     )
 
-                    with client.lock:
-                        same_ip = any(
-                            user.get("address") == client_ip
-                            for user in hub.online_users()
+                    if same_ip:
+                        send_error(
+                            client,
+                            "ip_account_limit",
+                            "Satu IP hanya boleh menggunakan satu akun aktif."
                         )
-
-                        if same_ip:
-                            client.send({
-                                "type": "error",
-                                "code": "ip_account_limit",
-                                "message": (
-                                    "Satu alamat IP hanya boleh "
-                                    "menggunakan satu akun aktif."
-                                )
-                            })
-                            continue
-
-                        if not hub.claim(client, name):
-                            client.send({
-                                "type": "error",
-                                "code": "username_taken",
-                                "message": "Username sedang dipakai."
-                            })
-                            continue
-
-                        log_event(
-                            "USER_JOIN",
-                            "%s bergabung dari %s" % (
-                                name,
-                                client_ip
-                            )
-                        )
-
-                        client.send({
-                            "type": "joined",
-                            "username": name
-                        })
-
-                        if 0 < last_id <= db.max_id():
-                            cursor = last_id
-
-                            while True:
-                                messages, more = db.since(
-                                    cursor,
-                                    HISTORY_RESYNC_PAGE
-                                )
-
-                                client.send({
-                                    "type": "history",
-                                    "mode": "after",
-                                    "messages": messages,
-                                    "has_more": more
-                                })
-
-                                if not messages or not more:
-                                    break
-
-                                cursor = messages[-1]["id"]
-
-                        else:
-                            messages, more = db.history(
-                                limit=HISTORY_FIRST_LOAD
-                            )
-
-                            client.send({
-                                "type": "history",
-                                "mode": "latest",
-                                "messages": messages,
-                                "has_more": more
-                            })
-
-                        hub.broadcast({
-                            "type": "system",
-                            "event": "user_join",
-                            "username": name
-                        })
-
-                elif kind == "message":
-                    message_text = data.get("text")
-
-                    if not isinstance(message_text, str):
                         continue
 
-                    message_text = message_text.strip()
+                    user = db.register_user(
+                        username,
+                        client_ip
+                    )
 
-                    if not message_text:
+                    if db.is_banned(user["user_id"]):
+                        send_error(
+                            client,
+                            "banned",
+                            "Akun ini diblokir oleh pemilik server."
+                        )
+                        break
+
+                    if not hub.claim(
+                        client,
+                        user["username"],
+                        user["user_id"]
+                    ):
+                        send_error(
+                            client,
+                            "username_taken",
+                            "Akun sedang digunakan."
+                        )
                         continue
 
-                    if len(message_text) > MAX_TEXT:
-                        client.send({
-                            "type": "error",
-                            "code": "message_too_long",
-                            "message": (
-                                "Pesan maksimal %d karakter." % MAX_TEXT
-                            )
-                        })
-                        continue
+                    token = make_session_token(user["user_id"])
 
-                    with publish_lock:
-                        msg = db.add_message(
-                            client.username,
-                            message_text
-                        )
-
-                        log_event(
-                            "MESSAGE",
-                            "%s mengirim pesan" % client.username
-                        )
-
-                        hub.broadcast({
-                            "type": "message",
-                            "message": msg
-                        })
-
-                elif kind == "ping":
                     client.send({
-                        "type": "pong"
+                        "type": "joined",
+                        "username": user["username"],
+                        "user_id": user["user_id"],
+                        "session_token": token
                     })
+
+                    log_event(
+                        "USER_JOIN",
+                        user["username"] + " bergabung."
+                    )
+
+                    send_users()
+                    continue
+
+                # USER LIST
+                if kind == "get_users":
+                    client.send({
+                        "type": "users",
+                        "users": get_users()
+                    })
+                    continue
+
+                # CONVERSATION LIST
+                if kind == "get_conversations":
+                    conversations = db.user_conversations(
+                        client.user_id
+                    )
+
+                    client.send({
+                        "type": "conversations",
+                        "conversations": conversations
+                    })
+                    continue
+
+                # OPEN PRIVATE CHAT
+                if kind == "open_conversation":
+                    recipient_id = data.get("user_id")
+
+                    if not db.get_user(recipient_id):
+                        send_error(
+                            client,
+                            "user_not_found",
+                            "Pengguna tidak ditemukan."
+                        )
+                        continue
+
+                    conversation_id = db.get_or_create_conversation(
+                        client.user_id,
+                        recipient_id
+                    )
+
+                    if not conversation_id:
+                        continue
+
+                    send_private_history(
+                        client,
+                        conversation_id
+                    )
+                    continue
+
+                # PRIVATE MESSAGE
+                if kind == "private_message":
+                    text = data.get("text")
+
+                    if not isinstance(text, str):
+                        continue
+
+                    text = text.strip()
+
+                    if not text:
+                        continue
+
+                    if len(text) > MAX_TEXT:
+                        send_error(
+                            client,
+                            "message_too_long",
+                            "Pesan maksimal 2000 karakter."
+                        )
+                        continue
+
+                    recipient_id = data.get("recipient_id")
+
+                    if not db.get_user(recipient_id):
+                        send_error(
+                            client,
+                            "user_not_found",
+                            "Penerima tidak ditemukan."
+                        )
+                        continue
+
+                    conversation_id = db.get_or_create_conversation(
+                        client.user_id,
+                        recipient_id
+                    )
+
+                    message = db.add_message(
+                        client.username,
+                        text,
+                        conversation_id
+                    )
+
+                    message.update({
+                        "sender_id": client.user_id,
+                        "recipient_id": recipient_id,
+                        "created_at": message["ts"]
+                    })
+
+                    payload = {
+                        "type": "message",
+                        "message": message
+                    }
+
+                    hub.send_to_user(client.user_id, payload)
+                    hub.send_to_user(recipient_id, payload)
+
+                    log_event(
+                        "PRIVATE_MESSAGE",
+                        "%s mengirim pesan pribadi." % client.username
+                    )
+                    continue
+
+                if kind == "ping":
+                    client.send({"type": "pong"})
 
         except ConnectionClosed:
             pass
 
         except Exception:
-            app.logger.exception("websocket error")
+            app.logger.exception("WebSocket error")
 
         finally:
             username = client.username
+            user_id = client.user_id
+
             hub.release(client)
 
-            if username:
-                log_event(
-                    "USER_LEAVE",
-                    "%s terputus" % username
-                )
+            if user_id:
+                with session_lock:
+                    expired = [
+                        token
+                        for token, owner in session_tokens.items()
+                        if owner == user_id
+                    ]
 
-                hub.broadcast({
-                    "type": "system",
-                    "event": "user_leave",
-                    "username": username
-                })
-            else:
-                log_event(
-                    "DISCONNECT",
-                    "Koneksi %s terputus" % client_ip
-                )
+                    for token in expired:
+                        session_tokens.pop(token, None)
+
+            if username:
+                log_event("USER_LEAVE", username + " terputus.")
+                send_users()
 
     return app
