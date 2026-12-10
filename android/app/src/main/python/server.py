@@ -1,6 +1,9 @@
+"""Drezz Local Server-Chat backend."""
+
 import json
 import os
 import shutil
+import socket
 import threading
 import time
 from collections import deque
@@ -14,32 +17,6 @@ from chat_hub import MAX_TEXT, ChatHub, Client, validate_username
 from chat_ui import CHAT_HTML
 from file_store import FileStore
 
-
-HTML = """<!doctype html>
-<html lang="id">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Drezz Local Server-Chat</title>
-</head>
-<body>
-<h2>Drezz Local Server-Chat</h2>
-<p>Server Flask berjalan.</p>
-<pre id="out">Memuat...</pre>
-<script>
-fetch('/api/ping')
-.then(r => r.json())
-.then(d => {
-    document.getElementById('out').textContent =
-        JSON.stringify(d, null, 2);
-})
-.catch(e => {
-    document.getElementById('out').textContent = String(e);
-});
-</script>
-</body>
-</html>
-"""
 
 HISTORY_FIRST_LOAD = 50
 HISTORY_RESYNC_PAGE = 200
@@ -67,7 +44,6 @@ def _to_int(value, default=0):
 
 def _format_bytes(value):
     value = max(0, int(value))
-
     units = ["B", "KB", "MB", "GB", "TB"]
     size = float(value)
 
@@ -78,7 +54,6 @@ def _format_bytes(value):
                 "unit": unit,
                 "text": "%.2f %s" % (size, unit)
             }
-
         size /= 1024
 
     return {
@@ -86,6 +61,66 @@ def _format_bytes(value):
         "unit": "TB",
         "text": "%.2f TB" % size
     }
+
+
+def _get_lan_ip():
+    """Mencari alamat IPv4 lokal untuk koneksi perangkat lain."""
+    sock = None
+
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.connect(("8.8.8.8", 80))
+        ip = sock.getsockname()[0]
+
+        if ip and not ip.startswith("127."):
+            return ip
+    except OSError:
+        pass
+    finally:
+        if sock:
+            sock.close()
+
+    # Fallback jika pemilihan rute utama gagal.
+    try:
+        hostname = socket.gethostname()
+        addresses = socket.getaddrinfo(
+            hostname,
+            None,
+            socket.AF_INET
+        )
+
+        for item in addresses:
+            ip = item[4][0]
+            if not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+
+    return "127.0.0.1"
+
+
+def _get_request_port():
+    return str(
+        request.environ.get("SERVER_PORT") or
+        request.host.rsplit(":", 1)[-1] or
+        "8080"
+    )
+
+
+def _get_join_address():
+    """Menggunakan IP LAN, bukan 127.0.0.1 dari WebView host."""
+    remote = request.remote_addr or ""
+    host = request.host.split(":", 1)[0]
+
+    if remote and not remote.startswith("127.") and host not in (
+        "127.0.0.1",
+        "localhost"
+    ):
+        # Jika dashboard diakses dari perangkat lain,
+        # pertahankan alamat host yang sedang digunakan.
+        return host
+
+    return _get_lan_ip()
 
 
 def create_app(data_dir):
@@ -98,6 +133,7 @@ def create_app(data_dir):
 
     app.config["STARTED_AT"] = started_at
     app.config["DATA_DIR"] = data_dir
+    app.config["MAX_CONTENT_LENGTH"] = None
     app.config["SOCK_SERVER_OPTIONS"] = {
         "ping_interval": 25
     }
@@ -135,13 +171,10 @@ def create_app(data_dir):
 
     def get_database_stats():
         try:
-            method = getattr(db, "dashboard_stats", None)
+            result = db.dashboard_stats()
 
-            if callable(method):
-                result = method()
-
-                if isinstance(result, dict):
-                    return result
+            if isinstance(result, dict):
+                return result
         except Exception:
             app.logger.exception("database stats error")
 
@@ -161,10 +194,13 @@ def create_app(data_dir):
                 "used": _format_bytes(usage.used),
                 "free": _format_bytes(usage.free),
                 "used_percent": round(
-                    (usage.used / usage.total) * 100, 2
+                    (usage.used / usage.total) * 100,
+                    2
                 ) if usage.total else 0
             }
         except Exception:
+            app.logger.exception("storage stats error")
+
             return {
                 "total": _format_bytes(0),
                 "used": _format_bytes(0),
@@ -181,7 +217,11 @@ def create_app(data_dir):
 
     @app.get("/status")
     def status():
-        return HTML
+        return jsonify(
+            ok=True,
+            app="Drezz Local Server-Chat",
+            status="online"
+        )
 
     @app.get("/api/ping")
     def ping():
@@ -198,6 +238,10 @@ def create_app(data_dir):
         database = get_database_stats()
         storage = get_storage_stats()
 
+        lan_ip = _get_join_address()
+        port = _get_request_port()
+        join_url = "http://%s:%s" % (lan_ip, port)
+
         return jsonify(
             ok=True,
             server={
@@ -205,15 +249,12 @@ def create_app(data_dir):
                 "status": "online",
                 "uptime_seconds": int(time.time() - started_at),
                 "started_at": int(started_at),
-                "host": request.host,
-                "port": request.environ.get(
-                    "SERVER_PORT",
-                    "8080"
-                )
+                "host": lan_ip,
+                "port": port
             },
             network={
-                "ip": request.host.split(":")[0],
-                "join_url": request.host_url.rstrip("/")
+                "ip": lan_ip,
+                "join_url": join_url
             },
             clients=hub.stats(),
             database=database,
@@ -233,16 +274,15 @@ def create_app(data_dir):
 
     @app.get("/api/qr-info")
     def qr_info():
-        base_url = request.host_url.rstrip("/")
+        lan_ip = _get_join_address()
+        port = _get_request_port()
+
+        base_url = "http://%s:%s" % (lan_ip, port)
 
         return jsonify(
             ok=True,
             url=base_url,
-            websocket=base_url.replace(
-                "https://", "wss://"
-            ).replace(
-                "http://", "ws://"
-            ) + "/ws"
+            websocket="ws://%s:%s/ws" % (lan_ip, port)
         )
 
     @app.get("/api/history")
@@ -312,7 +352,7 @@ def create_app(data_dir):
                     name=metadata["name"],
                     stored_name=stored_name,
                     size=metadata["size"],
-                    uploaded_at=metadata["uploaded_at"],
+                    uploaded_at=metadata["uploaded_at"]
                 )
             except Exception:
                 file_store.delete(metadata["id"])
@@ -387,7 +427,7 @@ def create_app(data_dir):
             path,
             mimetype="application/octet-stream",
             as_attachment=True,
-            download_name=metadata["name"],
+            download_name=metadata["name"]
         )
 
     @sock.route("/ws")
@@ -513,17 +553,17 @@ def create_app(data_dir):
                         })
 
                 elif kind == "message":
-                    text = data.get("text")
+                    message_text = data.get("text")
 
-                    if not isinstance(text, str):
+                    if not isinstance(message_text, str):
                         continue
 
-                    text = text.strip()
+                    message_text = message_text.strip()
 
-                    if not text:
+                    if not message_text:
                         continue
 
-                    if len(text) > MAX_TEXT:
+                    if len(message_text) > MAX_TEXT:
                         client.send({
                             "type": "error",
                             "code": "message_too_long",
@@ -536,7 +576,7 @@ def create_app(data_dir):
                     with publish_lock:
                         msg = db.add_message(
                             client.username,
-                            text
+                            message_text
                         )
 
                         log_event(
@@ -562,7 +602,6 @@ def create_app(data_dir):
 
         finally:
             username = client.username
-
             hub.release(client)
 
             if username:
@@ -576,7 +615,6 @@ def create_app(data_dir):
                     "event": "user_leave",
                     "username": username
                 })
-
             else:
                 log_event(
                     "DISCONNECT",
