@@ -9,6 +9,7 @@ import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
 
@@ -49,6 +50,17 @@ public class MainActivity extends Activity {
         urlView.setTextIsSelectable(true);
         urlView.setPadding(0, 0, 0, pad);
         root.addView(urlView);
+
+        Button chatBtn = new Button(this);
+        chatBtn.setText("Buka Chat (Host)");
+        chatBtn.setOnClickListener(v -> {
+            if (!ServerService.running) {
+                Toast.makeText(this, "Nyalakan server dulu", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            startActivity(new Intent(this, ChatActivity.class));
+        });
+        root.addView(chatBtn);
 
         Button startBtn = new Button(this);
         startBtn.setText("Start Server");
@@ -92,4 +104,4 @@ public class MainActivity extends Activity {
             urlView.setText("");
         }
     }
-    }
+}
