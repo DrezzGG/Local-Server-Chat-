@@ -186,6 +186,7 @@ CHAT_HTML = r"""<!doctype html>
       show('chat');
       setStatus('Terhubung', 'ok');
     } else if (d.type === 'history') {
+      if (d.mode === 'latest') resetList();  // keadaan segar dari server
       addMessages(d.messages || []);
       if (d.mode === 'latest') { hasMore = !!d.has_more; updateOlder(); }
     } else if (d.type === 'message') {
@@ -250,6 +251,12 @@ CHAT_HTML = r"""<!doctype html>
     if (stick) listEl.scrollTop = listEl.scrollHeight;
   }
 
+  function resetList() {
+    var items = listEl.querySelectorAll('.row');
+    for (var i = 0; i < items.length; i++) listEl.removeChild(items[i]);
+    seen = {}; lastId = 0; oldestId = 0; hasMore = false; updateOlder();
+  }
+
   function updateOlder() { olderBtn.style.display = hasMore ? 'block' : 'none'; }
 
   function loadOlder() {
@@ -312,9 +319,7 @@ CHAT_HTML = r"""<!doctype html>
     clearTimeout(retryTimer);
     if (ws) { try { ws.close(); } catch (e) {} ws = null; }
     store('lsc_name', null);
-    var items = listEl.querySelectorAll('.row');
-    for (var i = 0; i < items.length; i++) listEl.removeChild(items[i]);
-    seen = {}; lastId = 0; oldestId = 0; hasMore = false; updateOlder();
+    resetList();
     nameInput.value = '';
     showJoin('');
   });

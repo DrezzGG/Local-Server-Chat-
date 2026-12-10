@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 from flask import Flask, Response, jsonify, request
@@ -37,7 +38,7 @@ fetch('/api/ping')
 """
 
 HISTORY_FIRST_LOAD = 50
-HISTORY_RESYNC_MAX = 200
+HISTORY_RESYNC_PAGE = 200
 
 
 def _parse(raw):
@@ -70,6 +71,10 @@ def create_app(data_dir):
     db = ChatDB(data_dir)
     hub = ChatHub()
     app.extensions["chat_hub"] = hub  # dipakai main.stop_server()
+    # Simpan + broadcast satu per satu, supaya urutan kirim ke klien selalu
+    # sama dengan urutan id. Tanpa ini, id lebih besar bisa sampai lebih dulu,
+    # dan resync (last_id) setelah putus bisa melewatkan id yang lebih kecil.
+    publish_lock = threading.Lock()
 
     @app.get("/")
     def index():
@@ -124,14 +129,23 @@ def create_app(data_dir):
                                          "message": "Username sedang dipakai."})
                             continue
                         client.send({"type": "joined", "username": name})
-                        if last_id > 0:
-                            messages, more = db.history(after=last_id, limit=HISTORY_RESYNC_MAX)
-                            mode = "after"
+                        if 0 < last_id <= db.max_id():
+                            # Sinkron ulang: kirim SEMUA pesan setelah last_id,
+                            # per halaman, dari yang paling lama.
+                            cursor = last_id
+                            while True:
+                                messages, more = db.since(cursor, HISTORY_RESYNC_PAGE)
+                                client.send({"type": "history", "mode": "after",
+                                             "messages": messages, "has_more": more})
+                                if not messages or not more:
+                                    break
+                                cursor = messages[-1]["id"]
                         else:
+                            # Klien baru, atau last_id > id terbaru (database
+                            # direset): kirim pesan terbaru dari nol.
                             messages, more = db.history(limit=HISTORY_FIRST_LOAD)
-                            mode = "latest"
-                        client.send({"type": "history", "mode": mode,
-                                     "messages": messages, "has_more": more})
+                            client.send({"type": "history", "mode": "latest",
+                                         "messages": messages, "has_more": more})
 
                 elif kind == "message":
                     text = data.get("text")
@@ -144,8 +158,9 @@ def create_app(data_dir):
                         client.send({"type": "error", "code": "message_too_long",
                                      "message": "Pesan maksimal %d karakter." % MAX_TEXT})
                         continue
-                    msg = db.add_message(client.username, text)
-                    hub.broadcast({"type": "message", "message": msg})
+                    with publish_lock:
+                        msg = db.add_message(client.username, text)
+                        hub.broadcast({"type": "message", "message": msg})
 
                 elif kind == "ping":
                     client.send({"type": "pong"})

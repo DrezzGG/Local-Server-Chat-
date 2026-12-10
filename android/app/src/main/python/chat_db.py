@@ -71,12 +71,20 @@ class ChatDB:
             finally:
                 conn.close()
 
-    def history(self, before=None, after=None, limit=50):
+    def max_id(self):
+        """Id pesan terbaru, 0 kalau belum ada pesan."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT MAX(id) FROM messages").fetchone()
+            return row[0] or 0
+        finally:
+            conn.close()
+
+    def history(self, before=None, limit=50):
         """Ambil pesan, urut lama -> baru.
 
         - tanpa argumen : `limit` pesan terbaru
         - before=ID     : `limit` pesan tepat sebelum ID tersebut
-        - after=ID      : pesan setelah ID (maksimal `limit` yang terbaru)
 
         Mengembalikan (daftar_pesan, has_more). has_more = masih ada pesan
         yang lebih lama dari yang dikembalikan.
@@ -87,9 +95,6 @@ class ChatDB:
         if before is not None:
             where = "WHERE id < ?"
             params.append(int(before))
-        elif after is not None:
-            where = "WHERE id > ?"
-            params.append(int(after))
         sql = (
             "SELECT id, sender, body, created_at FROM messages "
             + where
@@ -105,3 +110,23 @@ class ChatDB:
         rows = rows[:limit]
         rows.reverse()
         return [self._to_dict(r) for r in rows], has_more
+
+    def since(self, after_id, limit=200):
+        """Pesan SETELAH after_id, urut lama -> baru, dimulai dari yang
+        paling dekat dengan after_id (supaya tidak ada pesan yang terlewat).
+
+        Mengembalikan (daftar_pesan, has_more). has_more = masih ada pesan
+        yang LEBIH BARU; panggil lagi dengan id terakhir untuk halaman berikutnya.
+        """
+        limit = max(1, min(int(limit), 200))
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT id, sender, body, created_at FROM messages "
+                "WHERE id > ? ORDER BY id ASC LIMIT ?",
+                (int(after_id), limit + 1),
+            ).fetchall()
+        finally:
+            conn.close()
+        has_more = len(rows) > limit
+        return [self._to_dict(r) for r in rows[:limit]], has_more
