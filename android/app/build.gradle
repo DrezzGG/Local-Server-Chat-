@@ -1,4 +1,3 @@
-
 plugins {
     id 'com.android.application'
     id 'com.chaquo.python'
@@ -69,6 +68,7 @@ chaquopy {
 
         pip {
             install "flask"
+            install "flask-sock"
         }
     }
 }
