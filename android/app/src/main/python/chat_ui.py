@@ -1,10 +1,5 @@
-"""DREZZ CYBER DASHBOARD - Local Server Chat UI."""
 
-CHAT_HTML = r"""<!DOCTYPE html>
-<html lang="id">
-<head>
-<meta charset="UTF-8">
-"""DREZZ CYBER DASHBOARD - Local Server Chat UI."""
+"""DREZZ CYBER DASHBOARD - Local Server Chat."""
 
 CHAT_HTML = r"""<!DOCTYPE html>
 <html lang="id">
@@ -14,10 +9,10 @@ CHAT_HTML = r"""<!DOCTYPE html>
 <meta name="theme-color" content="#080d12">
 <title>DREZZ // LOCAL NETWORK</title>
 <style>
-:root{
- --bg:#080d12;--panel:#0e171f;--panel2:#111e28;
- --line:#203440;--green:#00ffa3;--cyan:#00d9ff;
- --text:#d9e8ed;--muted:#78909c;--red:#ff5263;
+:root {
+ --bg:#080d12;--panel:#0e171f;--line:#203440;
+ --green:#00ffa3;--cyan:#00d9ff;--text:#d9e8ed;
+ --muted:#78909c;--red:#ff5263;
 }
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow:hidden}
@@ -29,7 +24,7 @@ button{cursor:pointer}
 .brand{font-weight:bold;color:var(--green);font-size:17px}
 .brand small{display:block;color:var(--muted);font-size:10px;margin-top:4px}
 .status{font-size:11px;color:var(--green)}
-.dot{display:inline-block;width:7px;height:7px;background:var(--green);border-radius:50%;margin-right:5px;box-shadow:0 0 8px var(--green)}
+.dot{display:inline-block;width:7px;height:7px;background:var(--green);border-radius:50%;margin-right:5px}
 .nav{display:flex;gap:5px;padding:8px;overflow-x:auto;background:#0b131b;border-bottom:1px solid var(--line)}
 .nav button{flex:none;padding:9px 12px;color:var(--muted);background:transparent;border:1px solid transparent;border-radius:5px;font-size:12px}
 .nav button.active{color:var(--green);border-color:#17634b;background:#10251f}
@@ -105,7 +100,7 @@ button{cursor:pointer}
  <button data-page="network">NETWORK / QR</button>
 </nav>
 
-<main class="content">
+<main class="content" id="mainContent">
 <section id="dashboard" class="page active">
  <div class="panel">
   <div class="panel-title">SYSTEM OVERVIEW</div>
@@ -153,7 +148,7 @@ button{cursor:pointer}
  </div>
  <div id="chatMessages"><div class="empty">Belum ada pesan.</div></div>
  <div class="chat-form">
-  <input id="messageInput" class="field" maxlength="2000" placeholder="Ketik pesan...">
+  <input id="messageInput" class="field" maxlength="2000" placeholder="Ketik pesan..." autocomplete="off">
   <button class="action" id="sendBtn">SEND</button>
  </div>
  <div class="actions" style="margin-top:8px">
@@ -172,6 +167,7 @@ button{cursor:pointer}
    <button class="action" id="terminalRefresh">REFRESH LOGS</button>
    <button class="action secondary" id="clearTerminal">CLEAR VIEW</button>
   </div>
+  <div class="small">Monitoring event server. Bukan terminal untuk menjalankan perintah sistem.</div>
  </div>
  <div id="terminalLog"><div class="empty">Waiting for server events...</div></div>
 </section>
@@ -194,7 +190,8 @@ button{cursor:pointer}
     <button class="action" id="networkCopy">COPY LINK</button>
     <button class="action secondary" id="openLink">OPEN LINK</button>
    </div>
-   <div class="small">Scan QR menggunakan kamera perangkat lain pada jaringan yang sama.</div>
+   <div class="small">Pindai QR dari perangkat lain yang terhubung ke jaringan Wi-Fi yang sama.</div>
+   <div class="small">QR dibuat melalui layanan eksternal; URL server lokal dikirim ke layanan pembuat QR.</div>
   </div>
  </div>
  <div class="panel">
@@ -221,66 +218,110 @@ button{cursor:pointer}
 <script>
 (function(){
 "use strict";
+
 const $=id=>document.getElementById(id);
-let ws=null,username="",joined=false,leaving=false;
-let retryTimer=null,retries=0,lastId=0,oldestId=0;
-let loadingOlder=false,seen=Object.create(null);
+let ws=null;
+let username="";
+let joined=false;
+let leaving=false;
+let retryTimer=null;
+let retries=0;
+let lastId=0;
+let oldestId=0;
+let loadingOlder=false;
+let seen=Object.create(null);
 let serverUrl=location.origin;
 
 function setHeight(){
- const h=window.visualViewport?window.visualViewport.height:window.innerHeight;
- document.documentElement.style.setProperty("--app-height",h+"px");
+ const viewport=window.visualViewport;
+ const height=viewport?viewport.height:window.innerHeight;
+ document.documentElement.style.setProperty("--app-height",height+"px");
 }
 setHeight();
 window.addEventListener("resize",setHeight);
-if(window.visualViewport)window.visualViewport.addEventListener("resize",setHeight);
+if(window.visualViewport){
+ window.visualViewport.addEventListener("resize",setHeight);
+ window.visualViewport.addEventListener("scroll",setHeight);
+}
 
 function showPage(name){
- document.querySelectorAll(".page").forEach(p=>p.classList.toggle("active",p.id===name));
- document.querySelectorAll(".nav button").forEach(b=>b.classList.toggle("active",b.dataset.page===name));
+ document.querySelectorAll(".page").forEach(page=>{
+  page.classList.toggle("active",page.id===name);
+ });
+ document.querySelectorAll(".nav button").forEach(button=>{
+  button.classList.toggle("active",button.dataset.page===name);
+ });
  if(name==="terminalPage")loadTerminal();
  if(name==="users")refreshDashboard();
 }
-document.querySelectorAll(".nav button").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.page)));
-document.querySelectorAll("[data-go]").forEach(b=>b.addEventListener("click",()=>showPage(b.dataset.go)));
+document.querySelectorAll(".nav button").forEach(button=>{
+ button.addEventListener("click",()=>showPage(button.dataset.page));
+});
+document.querySelectorAll("[data-go]").forEach(button=>{
+ button.addEventListener("click",()=>showPage(button.dataset.go));
+});
 
 function setConnection(value){
  $("connection").textContent=value;
  $("chatState").textContent=value;
 }
-function send(obj){
- if(ws&&ws.readyState===WebSocket.OPEN){ws.send(JSON.stringify(obj));return true;}
+
+function send(data){
+ if(ws&&ws.readyState===WebSocket.OPEN){
+  ws.send(JSON.stringify(data));
+  return true;
+ }
  return false;
 }
-function formatBytes(n){
- n=Number(n)||0;
+
+function formatBytes(value){
+ let n=Number(value)||0;
  if(n<1024)return n+" B";
  if(n<1048576)return(n/1024).toFixed(1)+" KB";
  if(n<1073741824)return(n/1048576).toFixed(1)+" MB";
  return(n/1073741824).toFixed(2)+" GB";
 }
-function duration(sec){
- sec=Math.max(0,Number(sec)||0);
- const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600);
- const m=Math.floor(sec%3600/60),s=Math.floor(sec%60);
+
+function duration(value){
+ let sec=Math.max(0,Number(value)||0);
+ const d=Math.floor(sec/86400);
+ const h=Math.floor(sec%86400/3600);
+ const m=Math.floor(sec%3600/60);
+ const s=Math.floor(sec%60);
  return(d?d+"d ":"")+(h?h+"h ":"")+(m?m+"m ":"")+s+"s";
 }
-function time(ts){return new Date((Number(ts)||Date.now()/1000)*1000).toLocaleTimeString();}
-function safeText(el,value){el.textContent=value==null?"--":String(value);}
+
+function formatTime(value){
+ const ts=Number(value)||Date.now()/1000;
+ return new Date(ts*1000).toLocaleTimeString();
+}
+
+function safeText(element,value){
+ element.textContent=value==null?"--":String(value);
+}
 
 function fallbackCopy(value){
  const input=document.createElement("textarea");
- input.value=value;input.style.position="fixed";input.style.opacity="0";
- document.body.appendChild(input);input.select();
- try{document.execCommand("copy");alert("Link tersalin");}
- catch(e){alert("Salin link: "+value);}
+ input.value=value;
+ input.style.position="fixed";
+ input.style.opacity="0";
+ document.body.appendChild(input);
+ input.select();
+ let copied=false;
+ try{copied=document.execCommand("copy");}catch(error){}
  input.remove();
+ alert(copied?"Link tersalin":"Salin link secara manual: "+value);
 }
+
 function copyUrl(){
  const value=serverUrl;
  if(navigator.clipboard&&window.isSecureContext){
-  navigator.clipboard.writeText(value).then(()=>alert("Link tersalin")).catch(()=>fallbackCopy(value));
- }else fallbackCopy(value);
+  navigator.clipboard.writeText(value)
+   .then(()=>alert("Link tersalin"))
+   .catch(()=>fallbackCopy(value));
+ }else{
+  fallbackCopy(value);
+ }
 }
 $("copyBtn").onclick=copyUrl;
 $("networkCopy").onclick=copyUrl;
@@ -288,246 +329,455 @@ $("openLink").onclick=()=>window.open(serverUrl,"_blank");
 
 function makeQR(url){
  const image=$("qr");
- // QR dibuat melalui layanan eksternal; koneksi chat tidak bergantung padanya.
+ image.onerror=()=>{
+  image.removeAttribute("src");
+  image.alt="QR tidak tersedia";
+ };
  image.src="https://api.qrserver.com/v1/create-qr-code/?size=210x210&data="+encodeURIComponent(url);
- image.onerror=()=>{image.removeAttribute("src");};
 }
 
 function renderUsers(users){
- const box=$("onlineList");box.textContent="";
- if(!users.length){box.innerHTML='<div class="empty">No users online.</div>';return;}
- users.forEach(u=>{
-  const item=document.createElement("div");item.className="user";
-  const left=document.createElement("b");left.textContent=u.username||"Unknown";
-  const right=document.createElement("small");
-  right.textContent=(u.address||"")+" · "+duration(u.uptime);
-  item.append(left,right);box.appendChild(item);
+ const box=$("onlineList");
+ box.textContent="";
+ if(!users.length){
+  const empty=document.createElement("div");
+  empty.className="empty";
+  empty.textContent="No users online.";
+  box.appendChild(empty);
+  return;
+ }
+ users.forEach(user=>{
+  const item=document.createElement("div");
+  item.className="user";
+  const name=document.createElement("b");
+  name.textContent=user.username||"Unknown";
+  const detail=document.createElement("small");
+  detail.textContent=(user.address||"")+" · "+duration(user.uptime);
+  item.append(name,detail);
+  box.appendChild(item);
  });
 }
 
 function refreshDashboard(){
- fetch("/api/dashboard").then(r=>{
-  if(!r.ok)throw Error("Dashboard unavailable");
-  return r.json();
- }).then(d=>{
-  const s=d.server||{},db=d.database||{},st=d.storage||{},clients=d.clients||{};
-  const used=st.used||{},free=st.free||{};
-  safeText($("uptime"),duration(s.uptime_seconds));
-  safeText($("online"),clients.online||0);
-  safeText($("messages"),db.messages||0);
-  safeText($("files"),db.files||0);
-  safeText($("storageUsed"),used.text||"--");
-  safeText($("storageFree"),free.text||"--");
-  safeText($("databaseSize"),formatBytes(db.database_bytes));
-  safeText($("fileSize"),formatBytes(db.file_bytes));
-  safeText($("storagePercent"),(st.used_percent||0)+"% used");
-  $("storageBar").style.width=Math.min(100,Number(st.used_percent)||0)+"%";
-  safeText($("serverState"),s.status||"ONLINE");
-  safeText($("serverAddress"),d.network&&d.network.join_url||location.host);
-  safeText($("serverPort"),s.port||location.port||"80");
-  safeText($("userCount"),clients.online||0);
-  renderUsers(clients.users||[]);
-  if(d.network&&d.network.join_url){
-   serverUrl=d.network.join_url;
-   safeText($("joinUrl"),serverUrl);
-   if($("qr").dataset.url!==serverUrl){
-    $("qr").dataset.url=serverUrl;makeQR(serverUrl);
+ fetch("/api/dashboard")
+  .then(response=>{
+   if(!response.ok)throw Error("Dashboard unavailable");
+   return response.json();
+  })
+  .then(data=>{
+   const server=data.server||{};
+   const db=data.database||{};
+   const storage=data.storage||{};
+   const clients=data.clients||{};
+   const used=storage.used||{};
+   const free=storage.free||{};
+
+   safeText($("uptime"),duration(server.uptime_seconds));
+   safeText($("online"),clients.online||0);
+   safeText($("messages"),db.messages||0);
+   safeText($("files"),db.files||0);
+   safeText($("storageUsed"),used.text||"--");
+   safeText($("storageFree"),free.text||"--");
+   safeText($("databaseSize"),formatBytes(db.database_bytes));
+   safeText($("fileSize"),formatBytes(db.file_bytes));
+   safeText($("storagePercent"),(storage.used_percent||0)+"% used");
+
+   $("storageBar").style.width=Math.min(
+    100,Number(storage.used_percent)||0
+   )+"%";
+
+   safeText($("serverState"),server.status||"ONLINE");
+   safeText(
+    $("serverAddress"),
+    data.network&&data.network.join_url||location.host
+   );
+   safeText($("serverPort"),server.port||location.port||"80");
+   safeText($("userCount"),clients.online||0);
+
+   renderUsers(clients.users||[]);
+
+   if(data.network&&data.network.join_url){
+    serverUrl=data.network.join_url;
+    safeText($("joinUrl"),serverUrl);
+
+    if($("qr").dataset.url!==serverUrl){
+     $("qr").dataset.url=serverUrl;
+     makeQR(serverUrl);
+    }
    }
-  }
-  if($("connection").textContent==="SERVER API ERROR")setConnection(joined?"CONNECTED":"CONNECTING");
- }).catch(()=>setConnection("SERVER API ERROR"));
+
+   if($("connection").textContent==="SERVER API ERROR"){
+    setConnection(joined?"CONNECTED":"CONNECTING");
+   }
+  })
+  .catch(()=>{
+   setConnection("SERVER API ERROR");
+  });
 }
 $("refreshBtn").onclick=refreshDashboard;
 
 function loadTerminal(){
- fetch("/api/terminal").then(r=>{
-  if(!r.ok)throw Error("Terminal unavailable");
-  return r.json();
- }).then(d=>{
-  const box=$("terminalLog");box.textContent="";
-  (d.logs||[]).forEach(entry=>{
-   const line=document.createElement("div");line.className="log";
-   const t=document.createElement("span");t.className="time";t.textContent="["+entry.time+"] ";
-   const e=document.createElement("span");e.className="event";e.textContent=entry.event+" ";
-   const detail=document.createElement("span");detail.className="detail";detail.textContent=entry.detail;
-   line.append(t,e,detail);box.appendChild(line);
+ fetch("/api/terminal")
+  .then(response=>{
+   if(!response.ok)throw Error("Terminal unavailable");
+   return response.json();
+  })
+  .then(data=>{
+   const box=$("terminalLog");
+   box.textContent="";
+   (data.logs||[]).forEach(entry=>{
+    const line=document.createElement("div");
+    line.className="log";
+
+    const time=document.createElement("span");
+    time.className="time";
+    time.textContent="["+entry.time+"] ";
+
+    const event=document.createElement("span");
+    event.className="event";
+    event.textContent=(entry.event||"EVENT")+" ";
+
+    const detail=document.createElement("span");
+    detail.className="detail";
+    detail.textContent=entry.detail||"";
+
+    line.append(time,event,detail);
+    box.appendChild(line);
+   });
+
+   if(!box.childNodes.length){
+    box.textContent="No events recorded.";
+   }
+  })
+  .catch(()=>{
+   $("terminalLog").textContent="Unable to load terminal logs.";
   });
-  if(!box.childNodes.length)box.textContent="No events recorded.";
- }).catch(()=>$("terminalLog").textContent="Unable to load terminal logs.");
 }
 $("terminalRefresh").onclick=loadTerminal;
-$("clearTerminal").onclick=()=>$("terminalLog").textContent="";
+$("clearTerminal").onclick=()=>{
+ $("terminalLog").textContent="";
+};
 
 function connect(){
  clearTimeout(retryTimer);
- if(ws){try{ws.onclose=null;ws.close();}catch(e){}}
+
+ if(ws){
+  try{
+   ws.onclose=null;
+   ws.close();
+  }catch(error){}
+ }
+
  setConnection("CONNECTING");
- const proto=location.protocol==="https:"?"wss://":"ws://";
- const socket=new WebSocket(proto+location.host+"/ws");ws=socket;
+
+ const protocol=location.protocol==="https:"?"wss://":"ws://";
+ const socket=new WebSocket(protocol+location.host+"/ws");
+ ws=socket;
+
  socket.onopen=()=>{
   retries=0;
-  socket.send(JSON.stringify({type:"join",username:username,last_id:lastId}));
+  socket.send(JSON.stringify({
+   type:"join",
+   username:username,
+   last_id:lastId
+  }));
  };
- socket.onmessage=e=>{
-  let d;try{d=JSON.parse(e.data);}catch(err){return;}
-  handle(d);
+
+ socket.onmessage=event=>{
+  let data;
+  try{data=JSON.parse(event.data);}catch(error){return;}
+  handle(data);
  };
+
  socket.onclose=()=>{
   if(ws!==socket)return;
   joined=false;
   if(leaving)return;
+
   setConnection("RECONNECTING");
   retries++;
-  retryTimer=setTimeout(connect,Math.min(1000*Math.pow(1.6,retries),10000));
+  retryTimer=setTimeout(
+   connect,
+   Math.min(1000*Math.pow(1.6,retries),10000)
+  );
  };
+
  socket.onerror=()=>{};
 }
 
-function handle(d){
- if(d.type==="joined"){
-  joined=true;username=d.username;
-  try{localStorage.setItem("drezz_username",username);}catch(e){}
+function handle(data){
+ if(data.type==="joined"){
+  joined=true;
+  username=data.username;
+  try{localStorage.setItem("drezz_username",username);}catch(error){}
   $("identity").textContent=username;
   $("joinPage").classList.add("hidden");
   setConnection("CONNECTED");
-  loadHistory();refreshDashboard();
- }else if(d.type==="history"){
-  if(d.mode==="latest")resetMessages();
-  addMessages(d.messages||[]);
- }else if(d.type==="message"){
-  addMessages([d.message]);
- }else if(d.type==="file"){
-  addFile(d.file);
- }else if(d.type==="system"){
-  addSystem((d.username||"User")+" "+(d.event==="user_join"?"joined":"left"));
+  loadFiles();
   refreshDashboard();
- }else if(d.type==="error"){
-  $("joinError").textContent=d.message||"Connection error";
-  if(d.code==="username_taken"||d.code==="ip_account_limit"){
-   leaving=true;try{ws.close();}catch(e){}
+
+ }else if(data.type==="history"){
+  if(data.mode==="latest")resetMessages();
+  addMessages(data.messages||[]);
+
+ }else if(data.type==="message"){
+  if(data.message)addMessages([data.message]);
+
+ }else if(data.type==="file"){
+  addFile(data.file);
+
+ }else if(data.type==="system"){
+  addSystem(
+   (data.username||"User")+" "+
+   (data.event==="user_join"?"joined":"left")
+  );
+  refreshDashboard();
+
+ }else if(data.type==="error"){
+  $("joinError").textContent=data.message||"Connection error";
+
+  if(
+   data.code==="username_taken"||
+   data.code==="ip_account_limit"
+  ){
+   leaving=true;
+   try{ws.close();}catch(error){}
   }
  }
 }
 
 function resetMessages(){
  $("chatMessages").textContent="";
- seen=Object.create(null);lastId=0;oldestId=0;
+ seen=Object.create(null);
+ lastId=0;
+ oldestId=0;
 }
-function addSystem(text){
- const item=document.createElement("div");item.className="empty";
- item.textContent="[SYSTEM] "+text;$("chatMessages").appendChild(item);
+
+function addSystem(message){
+ const item=document.createElement("div");
+ item.className="empty";
+ item.textContent="[SYSTEM] "+message;
+ $("chatMessages").appendChild(item);
 }
+
 function addMessages(messages){
  const box=$("chatMessages");
  const stick=box.scrollHeight-box.scrollTop-box.clientHeight<100;
- messages.slice().sort((a,b)=>a.id-b.id).forEach(m=>{
-  if(!m||seen["m"+m.id])return;
-  seen["m"+m.id]=true;
+
+ messages.slice().sort((a,b)=>a.id-b.id).forEach(message=>{
+  if(!message||seen["m"+message.id])return;
+
+  seen["m"+message.id]=true;
+
   const item=document.createElement("div");
-  item.className="message"+(String(m.sender||"").toLowerCase()===username.toLowerCase()?" mine":"");
-  const meta=document.createElement("div");meta.className="meta";
-  meta.textContent=(m.sender||"Unknown")+" · "+time(m.ts);
-  const body=document.createElement("div");body.className="body";body.textContent=m.text||"";
-  item.append(meta,body);box.appendChild(item);
-  lastId=Math.max(lastId,Number(m.id)||0);
-  if(!oldestId||m.id<oldestId)oldestId=m.id;
+  item.className="message"+
+   (String(message.sender||"").toLowerCase()===username.toLowerCase()?" mine":"");
+
+  const meta=document.createElement("div");
+  meta.className="meta";
+  meta.textContent=(message.sender||"Unknown")+" · "+formatTime(message.ts);
+
+  const body=document.createElement("div");
+  body.className="body";
+  body.textContent=message.text||"";
+
+  item.append(meta,body);
+  box.appendChild(item);
+
+  lastId=Math.max(lastId,Number(message.id)||0);
+  if(!oldestId||message.id<oldestId){
+   oldestId=message.id;
+  }
  });
+
  if(stick)box.scrollTop=box.scrollHeight;
 }
-function addFile(f){
- if(!f||!f.id||seen["f"+f.id])return;
- seen["f"+f.id]=true;
- const item=document.createElement("div");item.className="message";
- const meta=document.createElement("div");meta.className="meta";
- meta.textContent=(f.sender||"Unknown")+" · "+time(f.uploaded_at);
- const body=document.createElement("div");body.className="body";
- body.textContent="FILE // "+f.name+" ("+formatBytes(f.size)+")";
+
+function addFile(file){
+ if(!file||!file.id||seen["f"+file.id])return;
+
+ seen["f"+file.id]=true;
+
+ const item=document.createElement("div");
+ item.className="message";
+
+ const meta=document.createElement("div");
+ meta.className="meta";
+ meta.textContent=(file.sender||"Unknown")+" · "+formatTime(file.uploaded_at);
+
+ const body=document.createElement("div");
+ body.className="body";
+ body.textContent="FILE // "+file.name+" ("+formatBytes(file.size)+")";
+
  const link=document.createElement("a");
- link.href="/api/files/"+encodeURIComponent(f.id);
- link.textContent="DOWNLOAD FILE";link.setAttribute("download",f.name||"file");
- item.append(meta,body,link);$("chatMessages").appendChild(item);
+ link.href="/api/files/"+encodeURIComponent(file.id);
+ link.textContent="DOWNLOAD FILE";
+ link.setAttribute("download",file.name||"file");
+
+ item.append(meta,body,link);
+ $("chatMessages").appendChild(item);
 }
-function loadHistory(){
- fetch("/api/history?limit=50").then(r=>r.json()).then(d=>{
-  resetMessages();addMessages(d.messages||[]);loadFiles();
- }).catch(()=>{});
-}
+
 function loadFiles(){
- fetch("/api/files?limit=100").then(r=>r.json()).then(d=>(d.files||[]).forEach(addFile)).catch(()=>{});
+ fetch("/api/files?limit=100")
+  .then(response=>response.json())
+  .then(data=>{
+   (data.files||[]).forEach(addFile);
+  })
+  .catch(()=>{});
 }
 
 $("olderBtn").onclick=()=>{
  if(loadingOlder||!oldestId)return;
+
  loadingOlder=true;
- fetch("/api/history?limit=50&before="+oldestId).then(r=>r.json()).then(d=>{
-  const box=$("chatMessages"),oldHeight=box.scrollHeight;
-  const fragment=document.createDocumentFragment();
-  (d.messages||[]).forEach(m=>{
-   if(seen["m"+m.id])return;
-   seen["m"+m.id]=true;
-   const item=document.createElement("div");item.className="message";
-   const meta=document.createElement("div");meta.className="meta";
-   meta.textContent=(m.sender||"Unknown")+" · "+time(m.ts);
-   const body=document.createElement("div");body.className="body";body.textContent=m.text||"";
-   item.append(meta,body);fragment.appendChild(item);
-   oldestId=Math.min(oldestId,m.id);
+
+ fetch("/api/history?limit=50&before="+oldestId)
+  .then(response=>response.json())
+  .then(data=>{
+   const box=$("chatMessages");
+   const oldHeight=box.scrollHeight;
+   const fragment=document.createDocumentFragment();
+
+   (data.messages||[]).forEach(message=>{
+    if(seen["m"+message.id])return;
+
+    seen["m"+message.id]=true;
+
+    const item=document.createElement("div");
+    item.className="message";
+
+    const meta=document.createElement("div");
+    meta.className="meta";
+    meta.textContent=(message.sender||"Unknown")+" · "+formatTime(message.ts);
+
+    const body=document.createElement("div");
+    body.className="body";
+    body.textContent=message.text||"";
+
+    item.append(meta,body);
+    fragment.appendChild(item);
+    oldestId=Math.min(oldestId,message.id);
+   });
+
+   box.insertBefore(fragment,box.firstChild);
+   box.scrollTop+=box.scrollHeight-oldHeight;
+  })
+  .catch(()=>{})
+  .finally(()=>{
+   loadingOlder=false;
   });
-  box.insertBefore(fragment,box.firstChild);
-  box.scrollTop+=box.scrollHeight-oldHeight;
- }).catch(()=>{}).then(()=>{loadingOlder=false;});
 };
+
+function sendMessage(){
+ const input=$("messageInput");
+ const message=input.value.trim();
+ if(!message)return;
+
+ if(send({type:"message",text:message})){
+  input.value="";
+ }
+}
 
 $("sendBtn").onclick=sendMessage;
-$("messageInput").addEventListener("keydown",e=>{
- if(e.key==="Enter"){e.preventDefault();sendMessage();}
+$("messageInput").addEventListener("keydown",event=>{
+ if(event.key==="Enter"&&!event.shiftKey){
+  event.preventDefault();
+  sendMessage();
+ }
 });
-function sendMessage(){
- const input=$("messageInput"),text=input.value.trim();
- if(!text)return;
- if(send({type:"message",text}))input.value="";
-}
 
-$("attachBtn").onclick=()=>$("fileInput").click();
-$("fileInput").onchange=()=>{
- const file=$("fileInput").files[0];if(!file)return;
- const data=new FormData();data.append("file",file);data.append("sender",username);
- $("uploadStatus").textContent="Uploading "+file.name;
- $("attachBtn").disabled=true;
- fetch("/api/files",{method:"POST",body:data})
- .then(r=>r.json().then(d=>{if(!r.ok)throw Error(d.error||"Upload failed");return d;}))
- .then(d=>{addFile(d.file);$("uploadStatus").textContent="Upload complete";})
- .catch(e=>$("uploadStatus").textContent=e.message)
- .then(()=>{$("attachBtn").disabled=false;$("fileInput").value="";});
+$("attachBtn").onclick=()=>{
+ $("fileInput").click();
 };
 
-$("joinBtn").onclick=join;
-$("username").addEventListener("keydown",e=>{if(e.key==="Enter")join();});
+$("fileInput").onchange=()=>{
+ const file=$("fileInput").files[0];
+ if(!file)return;
+
+ const form=new FormData();
+ form.append("file",file);
+ form.append("sender",username);
+
+ $("uploadStatus").textContent="Uploading "+file.name;
+ $("attachBtn").disabled=true;
+
+ fetch("/api/files",{method:"POST",body:form})
+  .then(response=>response.json().then(data=>{
+   if(!response.ok)throw Error(data.error||"Upload failed");
+   return data;
+  }))
+  .then(data=>{
+   addFile(data.file);
+   $("uploadStatus").textContent="Upload complete";
+   refreshDashboard();
+  })
+  .catch(error=>{
+   $("uploadStatus").textContent=error.message;
+  })
+  .finally(()=>{
+   $("attachBtn").disabled=false;
+   $("fileInput").value="";
+  });
+};
+
 function join(){
  const name=$("username").value.trim().replace(/\s+/g," ");
+
  if(name.length<2||name.length>24){
-  $("joinError").textContent="Username harus 2-24 karakter.";return;
+  $("joinError").textContent="Username harus 2-24 karakter.";
+  return;
  }
+
  $("joinError").textContent="";
- username=name;leaving=false;connect();
+ username=name;
+ leaving=false;
+ connect();
 }
+
+$("joinBtn").onclick=join;
+$("username").addEventListener("keydown",event=>{
+ if(event.key==="Enter")join();
+});
+
 $("leaveBtn").onclick=()=>{
- leaving=true;joined=false;clearTimeout(retryTimer);
- if(ws){try{ws.close();}catch(e){}ws=null;}
- try{localStorage.removeItem("drezz_username");}catch(e){}
+ leaving=true;
+ joined=false;
+ clearTimeout(retryTimer);
+
+ if(ws){
+  try{ws.close();}catch(error){}
+  ws=null;
+ }
+
+ try{localStorage.removeItem("drezz_username");}catch(error){}
+
  $("joinPage").classList.remove("hidden");
- $("username").value="";$("joinError").textContent="";
+ $("username").value="";
+ $("joinError").textContent="";
+ $("identity").textContent="Not joined";
+ setConnection("DISCONNECTED");
 };
 
 try{
  const saved=localStorage.getItem("drezz_username");
- if(saved){username=saved;$("username").value=saved;connect();}
-}catch(e){}
+ if(saved){
+  username=saved;
+  $("username").value=saved;
+  connect();
+ }
+}catch(error){}
 
 refreshDashboard();
+
 setInterval(refreshDashboard,10000);
+
 setInterval(()=>{
- if($("terminalPage").classList.contains("active"))loadTerminal();
+ if($("terminalPage").classList.contains("active")){
+  loadTerminal();
+ }
 },15000);
+
 })();
 </script>
 </body>
