@@ -54,18 +54,16 @@ public class MainActivity extends Activity {
     private static final int RED = Color.rgb(255, 83, 103);
     private static final int WHITE = Color.WHITE;
 
-    private final Handler handler =
-            new Handler(Looper.getMainLooper());
-
-    private final ExecutorService network =
-            Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService network = Executors.newSingleThreadExecutor();
 
     private LinearLayout root;
     private LinearLayout content;
     private LinearLayout navigation;
 
     private TextView serverStatus;
-    private TextView serverAddress;
+    private TextView statusAddress;
+    private TextView networkAddress;
     private TextView onlineValue;
     private TextView messageValue;
     private TextView fileValue;
@@ -74,6 +72,15 @@ public class MainActivity extends Activity {
     private TextView terminalOutput;
     private EditText commandInput;
     private ImageView qrImage;
+
+    private TextView phoneRam;
+    private TextView phoneStorage;
+    private TextView phoneBattery;
+    private TextView phoneTemperature;
+    private TextView phoneCpu;
+    private TextView phoneAndroid;
+    private TextView phoneWifi;
+    private TextView phoneDevice;
 
     private int selectedTab = 0;
     private boolean activityVisible = false;
@@ -96,16 +103,10 @@ public class MainActivity extends Activity {
     };
 
     private int dp(float value) {
-        return (int) (
-                value * getResources().getDisplayMetrics().density
-        );
+        return (int) (value * getResources().getDisplayMetrics().density);
     }
 
-    private GradientDrawable shape(
-            int color,
-            int stroke,
-            int radius
-    ) {
+    private GradientDrawable shape(int color, int stroke, int radius) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(dp(radius));
@@ -117,12 +118,7 @@ public class MainActivity extends Activity {
         return drawable;
     }
 
-    private TextView makeText(
-            String value,
-            int size,
-            int color,
-            boolean bold
-    ) {
+    private TextView makeText(String value, int size, int color, boolean bold) {
         TextView view = new TextView(this);
         view.setText(value);
         view.setTextSize(size);
@@ -150,10 +146,7 @@ public class MainActivity extends Activity {
         return layout;
     }
 
-    private LinearLayout.LayoutParams lp(
-            int width,
-            int height
-    ) {
+    private LinearLayout.LayoutParams lp(int width, int height) {
         return new LinearLayout.LayoutParams(width, height);
     }
 
@@ -163,12 +156,7 @@ public class MainActivity extends Activity {
     }
 
     private TextView label(String value) {
-        TextView view = makeText(
-                value.toUpperCase(Locale.US),
-                11,
-                CYAN,
-                true
-        );
+        TextView view = makeText(value.toUpperCase(Locale.US), 11, CYAN, true);
         view.setLetterSpacing(0.08f);
         view.setPadding(0, dp(8), 0, dp(9));
         return view;
@@ -181,35 +169,21 @@ public class MainActivity extends Activity {
         return layout;
     }
 
-    private void addCard(
-            LinearLayout parent,
-            View child
-    ) {
-        LinearLayout.LayoutParams params =
-                lp(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                );
-
+    private void addCard(LinearLayout parent, View child) {
+        LinearLayout.LayoutParams params = lp(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
         params.setMargins(0, 0, 0, dp(10));
         parent.addView(child, params);
     }
 
-    private void addMetric(
-            LinearLayout parent,
-            String title,
-            TextView value
-    ) {
+    private void addMetric(LinearLayout parent, String title, TextView value) {
         LinearLayout box = vertical();
         box.setPadding(dp(11), dp(12), dp(11), dp(12));
         box.setBackground(shape(PANEL, BORDER, 13));
 
-        TextView heading = makeText(
-                title,
-                10,
-                MUTED,
-                true
-        );
+        TextView heading = makeText(title, 10, MUTED, true);
 
         value.setTextSize(19);
         value.setTextColor(GREEN);
@@ -222,15 +196,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams params = lp(0, dp(76));
         params.weight = 1;
         params.setMargins(dp(3), 0, dp(3), 0);
-
         parent.addView(box, params);
     }
 
-    private Button makeButton(
-            String title,
-            int textColor,
-            Runnable action
-    ) {
+    private Button makeButton(String title, int textColor, Runnable action) {
         Button button = new Button(this);
         button.setText(title);
         button.setTextSize(12);
@@ -267,27 +236,24 @@ public class MainActivity extends Activity {
         parent.addView(row);
     }
 
-    private void addInfo(
-            LinearLayout parent,
-            String name,
-            String value
-    ) {
+    private void addInfo(LinearLayout parent, String name, String value) {
         LinearLayout row = horizontal();
 
         TextView left = makeText(name, 12, MUTED, false);
         TextView right = makeText(value, 12, WHITE, true);
         right.setGravity(Gravity.RIGHT);
 
-        row.addView(left, lp(0, dp(30)),
+        LinearLayout.LayoutParams leftParams =
+                new LinearLayout.LayoutParams(0, dp(30), 1);
+
+        LinearLayout.LayoutParams rightParams =
                 new LinearLayout.LayoutParams(
-                        0, dp(30), 1
-                ));
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        dp(30)
+                );
 
-        row.addView(right, lp(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(30)
-        ));
-
+        row.addView(left, leftParams);
+        row.addView(right, rightParams);
         parent.addView(row);
     }
 
@@ -310,18 +276,11 @@ public class MainActivity extends Activity {
 
         content = vertical();
         content.setPadding(dp(14), dp(10), dp(14), dp(20));
-
         scroll.addView(content);
 
-        root.addView(
-                scroll,
-                new LinearLayout.LayoutParams(
-                        -1, 0, 1
-                )
-        );
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         buildNavigation();
-
         setContentView(root);
         showTab(0);
     }
@@ -332,13 +291,7 @@ public class MainActivity extends Activity {
 
         LinearLayout branding = vertical();
 
-        TextView title = makeText(
-                "DREZZ SERVER",
-                19,
-                GREEN,
-                true
-        );
-
+        TextView title = makeText("DREZZ SERVER", 19, GREEN, true);
         TextView subtitle = makeText(
                 "LOCAL SERVER CONTROL CENTER",
                 9,
@@ -349,18 +302,9 @@ public class MainActivity extends Activity {
         branding.addView(title);
         branding.addView(subtitle);
 
-        TextView version = makeText(
-                "v0.2",
-                10,
-                CYAN,
-                true
-        );
+        TextView version = makeText("v0.2", 10, CYAN, true);
 
-        header.addView(
-                branding,
-                new LinearLayout.LayoutParams(0, -2, 1)
-        );
-
+        header.addView(branding, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(version);
         root.addView(header);
     }
@@ -377,17 +321,8 @@ public class MainActivity extends Activity {
         root.addView(navigation);
     }
 
-    private void addNavigationItem(
-            String title,
-            int tab
-    ) {
-        TextView item = makeText(
-                title,
-                10,
-                MUTED,
-                true
-        );
-
+    private void addNavigationItem(String title, int tab) {
+        TextView item = makeText(title, 10, MUTED, true);
         item.setGravity(Gravity.CENTER);
         item.setPadding(0, dp(13), 0, dp(13));
         item.setOnClickListener(v -> showTab(tab));
@@ -402,18 +337,13 @@ public class MainActivity extends Activity {
     private void updateNavigation() {
         for (int i = 0; i < navigation.getChildCount(); i++) {
             View view = navigation.getChildAt(i);
-
             if (!(view instanceof TextView)) continue;
 
             TextView item = (TextView) view;
-            int tab = i;
 
-            item.setTextColor(
-                    selectedTab == tab ? GREEN : MUTED
-            );
-
+            item.setTextColor(selectedTab == i ? GREEN : MUTED);
             item.setBackground(
-                    selectedTab == tab
+                    selectedTab == i
                             ? shape(PANEL_ALT, BORDER, 10)
                             : shape(Color.TRANSPARENT, 0, 10)
             );
@@ -437,42 +367,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    // --------------------------------------------------
     // MAIN TAB
-    // --------------------------------------------------
 
     private void buildMainTab() {
         content.addView(label("SERVER OVERVIEW"));
 
         LinearLayout status = card();
 
-        TextView heading = makeText(
-                "SERVER STATUS",
-                11,
-                MUTED,
-                true
-        );
-
-        serverStatus = makeText(
-                "CHECKING...",
-                25,
-                CYAN,
-                true
-        );
-
-        serverAddress = makeText(
-                "IP: --",
-                12,
-                WHITE,
-                false
-        );
+        TextView heading = makeText("SERVER STATUS", 11, MUTED, true);
+        serverStatus = makeText("CHECKING...", 25, CYAN, true);
+        statusAddress = makeText("IP: --", 12, WHITE, false);
 
         status.addView(heading);
         space(status, 8);
         status.addView(serverStatus);
         space(status, 7);
-        status.addView(serverAddress);
-
+        status.addView(statusAddress);
         space(status, 14);
 
         addButtonRow(
@@ -488,63 +398,43 @@ public class MainActivity extends Activity {
         content.addView(label("LIVE STATISTICS"));
 
         LinearLayout row1 = horizontal();
-
         onlineValue = makeText("0", 19, GREEN, true);
         messageValue = makeText("0", 19, GREEN, true);
 
         addMetric(row1, "ONLINE USERS", onlineValue);
         addMetric(row1, "MESSAGES", messageValue);
-
         content.addView(row1);
+
         space(content, 7);
 
         LinearLayout row2 = horizontal();
-
         fileValue = makeText("0", 19, GREEN, true);
         storageValue = makeText("--", 19, GREEN, true);
 
         addMetric(row2, "FILES", fileValue);
         addMetric(row2, "FILE STORAGE", storageValue);
-
         content.addView(row2);
 
         content.addView(label("NETWORK ACCESS"));
 
         LinearLayout networkCard = card();
 
-        serverAddress = makeText(
-                "http://--:8080",
-                13,
-                CYAN,
-                true
-        );
-
-        networkCard.addView(serverAddress);
+        networkAddress = makeText("http://--:8080", 13, CYAN, true);
+        networkCard.addView(networkAddress);
         space(networkCard, 10);
 
         LinearLayout actions = horizontal();
 
-        Button copy = makeButton(
-                "COPY LINK",
-                CYAN,
-                this::copyServerLink
-        );
-
-        Button open = makeButton(
-                "OPEN CHAT",
-                GREEN,
-                this::openBrowserChat
-        );
+        Button copy = makeButton("COPY LINK", CYAN, this::copyServerLink);
+        Button open = makeButton("OPEN CHAT", GREEN, this::openBrowserChat);
 
         LinearLayout.LayoutParams actionParams =
                 new LinearLayout.LayoutParams(0, dp(46), 1);
-
         actionParams.setMargins(0, 0, dp(5), 0);
         actions.addView(copy, actionParams);
 
         LinearLayout.LayoutParams openParams =
                 new LinearLayout.LayoutParams(0, dp(46), 1);
-
         openParams.setMargins(dp(5), 0, 0, 0);
         actions.addView(open, openParams);
 
@@ -559,7 +449,6 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams qrParams =
                 new LinearLayout.LayoutParams(dp(170), dp(170));
-
         qrParams.gravity = Gravity.CENTER;
         networkCard.addView(qrImage, qrParams);
 
@@ -569,7 +458,6 @@ public class MainActivity extends Activity {
                 MUTED,
                 true
         );
-
         qrLabel.setGravity(Gravity.CENTER);
         networkCard.addView(qrLabel);
 
@@ -580,7 +468,6 @@ public class MainActivity extends Activity {
         LinearLayout info = card();
 
         uptimeValue = makeText("--", 12, GREEN, true);
-
         addInfo(info, "Server uptime", "--");
         addInfo(info, "Port", String.valueOf(ServerService.PORT));
         addInfo(info, "Mode", "LOCAL NETWORK");
@@ -589,102 +476,101 @@ public class MainActivity extends Activity {
     }
 
     private void refreshDashboard() {
-        if (selectedTab != 0 || !ServerService.running) {
+        if (selectedTab != 0) return;
+
+        if (!ServerService.running) {
             if (serverStatus != null) {
-                serverStatus.setText(
-                        ServerService.running
-                                ? "STARTING..."
-                                : "OFFLINE"
-                );
-
-                serverStatus.setTextColor(
-                        ServerService.running ? CYAN : RED
-                );
+                serverStatus.setText("OFFLINE");
+                serverStatus.setTextColor(RED);
             }
 
-            if (!ServerService.running) {
-                if (onlineValue != null) onlineValue.setText("0");
-                if (messageValue != null) messageValue.setText("0");
-                if (fileValue != null) fileValue.setText("0");
-            }
+            if (statusAddress != null) statusAddress.setText("IP: --");
+            if (networkAddress != null) networkAddress.setText("Server offline");
+            if (onlineValue != null) onlineValue.setText("0");
+            if (messageValue != null) messageValue.setText("0");
+            if (fileValue != null) fileValue.setText("0");
+            if (storageValue != null) storageValue.setText("--");
+            if (qrImage != null) qrImage.setImageDrawable(null);
             return;
         }
 
-        request(
-                "GET",
-                "/api/dashboard",
-                null,
-                result -> {
-                    if (selectedTab != 0) return;
+        request("GET", "/api/dashboard", null, result -> {
+            if (selectedTab != 0) return;
 
-                    try {
-                        JSONObject networkData =
-                                result.optJSONObject("network");
+            try {
+                JSONObject networkData = result.optJSONObject("network");
+                JSONObject clients = result.optJSONObject("clients");
+                JSONObject database = result.optJSONObject("database");
+                JSONObject server = result.optJSONObject("server");
 
-                        JSONObject clients =
-                                result.optJSONObject("clients");
+                String url = networkData != null
+                        ? networkData.optString("join_url", "")
+                        : "";
 
-                        JSONObject database =
-                                result.optJSONObject("database");
+                int online = clients != null
+                        ? clients.optInt("online", 0)
+                        : 0;
 
-                        JSONObject server =
-                                result.optJSONObject("server");
+                int messages = database != null
+                        ? database.optInt("messages", 0)
+                        : 0;
 
-                        String url = networkData != null
-                                ? networkData.optString("join_url", "")
-                                : "";
+                int files = database != null
+                        ? database.optInt("files", 0)
+                        : 0;
 
-                        int online = clients != null
-                                ? clients.optInt("online", 0)
-                                : 0;
+                long bytes = database != null
+                        ? database.optLong("file_bytes", 0)
+                        : 0;
 
-                        int messages = database != null
-                                ? database.optInt("messages", 0)
-                                : 0;
+                long uptime = server != null
+                        ? server.optLong("uptime_seconds", 0)
+                        : 0;
 
-                        int files = database != null
-                                ? database.optInt("files", 0)
-                                : 0;
-
-                        long bytes = database != null
-                                ? database.optLong("file_bytes", 0)
-                                : 0;
-
-                        if (serverStatus != null) {
-                            serverStatus.setText("ONLINE");
-                            serverStatus.setTextColor(GREEN);
-                        }
-
-                        if (serverAddress != null) {
-                            serverAddress.setText(
-                                    url.isEmpty()
-                                            ? "IP: " + safeIp()
-                                            : url
-                            );
-                        }
-
-                        if (onlineValue != null) {
-                            onlineValue.setText(String.valueOf(online));
-                        }
-
-                        if (messageValue != null) {
-                            messageValue.setText(String.valueOf(messages));
-                        }
-
-                        if (fileValue != null) {
-                            fileValue.setText(String.valueOf(files));
-                        }
-
-                        if (storageValue != null) {
-                            storageValue.setText(formatBytes(bytes));
-                        }
-
-                        loadQrImage();
-
-                    } catch (Exception ignored) {
-                    }
+                if (serverStatus != null) {
+                    serverStatus.setText("ONLINE");
+                    serverStatus.setTextColor(GREEN);
                 }
-        );
+
+                String ip = safeIp();
+
+                if (statusAddress != null) {
+                    statusAddress.setText("HOST IP: " + ip);
+                }
+
+                if (networkAddress != null) {
+                    networkAddress.setText(
+                            url.isEmpty()
+                                    ? "http://" + ip + ":" + ServerService.PORT
+                                    : url
+                    );
+                }
+
+                if (onlineValue != null) {
+                    onlineValue.setText(String.valueOf(online));
+                }
+
+                if (messageValue != null) {
+                    messageValue.setText(String.valueOf(messages));
+                }
+
+                if (fileValue != null) {
+                    fileValue.setText(String.valueOf(files));
+                }
+
+                if (storageValue != null) {
+                    storageValue.setText(formatBytes(bytes));
+                }
+
+                if (uptimeValue != null) {
+                    uptimeValue.setText(formatUptime(uptime));
+                }
+
+                loadQrImage();
+
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     private void loadQrImage() {
@@ -694,23 +580,17 @@ public class MainActivity extends Activity {
             HttpURLConnection connection = null;
 
             try {
-                URL url = new URL(
-                        localBaseUrl() + "/api/qr.png"
-                );
-
+                URL url = new URL(localBaseUrl() + "/api/qr.png");
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setConnectTimeout(3000);
                 connection.setReadTimeout(3000);
 
-                try (InputStream input =
-                             connection.getInputStream()) {
-
-                    Bitmap bitmap =
-                            BitmapFactory.decodeStream(input);
+                try (InputStream input = connection.getInputStream()) {
+                    Bitmap bitmap = BitmapFactory.decodeStream(input);
 
                     if (bitmap != null) {
                         runOnUiThread(() -> {
-                            if (qrImage != null) {
+                            if (qrImage != null && selectedTab == 0) {
                                 qrImage.setImageBitmap(bitmap);
                             }
                         });
@@ -741,7 +621,6 @@ public class MainActivity extends Activity {
         Intent intent = new Intent(this, ServerService.class);
         intent.setAction(ServerService.ACTION_STOP);
         startService(intent);
-
         toast("Stopping server...");
     }
 
@@ -753,10 +632,8 @@ public class MainActivity extends Activity {
 
         String link = "http://" + safeIp() + ":" + ServerService.PORT;
 
-        ClipboardManager clipboard =
-                (ClipboardManager) getSystemService(
-                        Context.CLIPBOARD_SERVICE
-                );
+        ClipboardManager clipboard = (ClipboardManager)
+                getSystemService(Context.CLIPBOARD_SERVICE);
 
         if (clipboard != null) {
             clipboard.setPrimaryClip(
@@ -779,30 +656,20 @@ public class MainActivity extends Activity {
                     Intent.ACTION_VIEW,
                     android.net.Uri.parse(link)
             );
-
             startActivity(intent);
-
         } catch (Exception error) {
             toast("Browser tidak ditemukan.");
         }
     }
 
-    // --------------------------------------------------
     // TERMINAL TAB
-    // --------------------------------------------------
 
     private void buildTerminalTab() {
         content.addView(label("SERVER TERMINAL"));
 
         LinearLayout terminalCard = card();
 
-        TextView title = makeText(
-                "LIVE SERVER LOG",
-                12,
-                GREEN,
-                true
-        );
-
+        TextView title = makeText("LIVE SERVER LOG", 12, GREEN, true);
         terminalCard.addView(title);
         space(terminalCard, 8);
 
@@ -815,16 +682,11 @@ public class MainActivity extends Activity {
 
         terminalOutput.setGravity(Gravity.TOP);
         terminalOutput.setPadding(dp(10), dp(10), dp(10), dp(10));
-        terminalOutput.setBackground(
-                shape(Color.rgb(5, 10, 13), BORDER, 10)
-        );
+        terminalOutput.setBackground(shape(Color.rgb(5, 10, 13), BORDER, 10));
 
         terminalCard.addView(
                 terminalOutput,
-                lp(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(250)
-                )
+                lp(LinearLayout.LayoutParams.MATCH_PARENT, dp(250))
         );
 
         space(terminalCard, 10);
@@ -868,10 +730,7 @@ public class MainActivity extends Activity {
 
         commandCard.addView(
                 commandInput,
-                lp(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(48)
-                )
+                lp(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
         );
 
         space(commandCard, 9);
@@ -884,21 +743,16 @@ public class MainActivity extends Activity {
 
         commandCard.addView(
                 execute,
-                lp(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        dp(48)
-                )
+                lp(LinearLayout.LayoutParams.MATCH_PARENT, dp(48))
         );
 
-        commandInput.setOnEditorActionListener(
-                (view, actionId, event) -> {
-                    if (actionId == EditorInfo.IME_ACTION_SEND) {
-                        executeCommand();
-                        return true;
-                    }
-                    return false;
-                }
-        );
+        commandInput.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEND) {
+                executeCommand();
+                return true;
+            }
+            return false;
+        });
 
         addCard(content, commandCard);
 
@@ -917,48 +771,42 @@ public class MainActivity extends Activity {
     }
 
     private void refreshTerminal() {
-        if (selectedTab != 1 || !ServerService.running) {
+        if (selectedTab != 1) return;
+
+        if (!ServerService.running) {
             if (terminalOutput != null) {
                 terminalOutput.setText("SERVER OFFLINE");
             }
             return;
         }
 
-        request(
-                "GET",
-                "/api/terminal",
-                null,
-                result -> {
-                    if (selectedTab != 1 || terminalOutput == null) {
-                        return;
-                    }
+        request("GET", "/api/terminal", null, result -> {
+            if (selectedTab != 1 || terminalOutput == null) return;
 
-                    JSONArray logs = result.optJSONArray("logs");
+            JSONArray logs = result.optJSONArray("logs");
 
-                    if (logs == null || logs.length() == 0) {
-                        terminalOutput.setText("No activity yet.");
-                        return;
-                    }
+            if (logs == null || logs.length() == 0) {
+                terminalOutput.setText("No activity yet.");
+                return;
+            }
 
-                    StringBuilder output = new StringBuilder();
+            StringBuilder output = new StringBuilder();
 
-                    for (int i = 0; i < logs.length(); i++) {
-                        JSONObject entry = logs.optJSONObject(i);
+            for (int i = 0; i < logs.length(); i++) {
+                JSONObject entry = logs.optJSONObject(i);
+                if (entry == null) continue;
 
-                        if (entry == null) continue;
+                output.append("[")
+                        .append(entry.optString("time", "--:--:--"))
+                        .append("] ")
+                        .append(entry.optString("event", "EVENT"))
+                        .append("\n")
+                        .append(entry.optString("detail", ""))
+                        .append("\n\n");
+            }
 
-                        output.append("[")
-                                .append(entry.optString("time", "--:--:--"))
-                                .append("] ")
-                                .append(entry.optString("event", "EVENT"))
-                                .append("\n")
-                                .append(entry.optString("detail", ""))
-                                .append("\n\n");
-                    }
-
-                    terminalOutput.setText(output.toString());
-                }
-        );
+            terminalOutput.setText(output.toString());
+        });
     }
 
     private void executeCommand() {
@@ -972,10 +820,7 @@ public class MainActivity extends Activity {
         }
 
         if (command.equalsIgnoreCase("/clear")) {
-            if (terminalOutput != null) {
-                terminalOutput.setText("");
-            }
-
+            if (terminalOutput != null) terminalOutput.setText("");
             commandInput.setText("");
             return;
         }
@@ -989,43 +834,22 @@ public class MainActivity extends Activity {
             JSONObject body = new JSONObject();
             body.put("command", command);
 
-            request(
-                    "POST",
-                    "/api/admin/command",
-                    body.toString(),
-                    result -> {
-                        String message = result.optString(
-                                "message",
-                                "Command diterima."
-                        );
+            request("POST", "/api/admin/command", body.toString(), result -> {
+                toast(result.optString("message", "Command diterima."));
 
-                        toast(message);
+                if (commandInput != null) {
+                    commandInput.setText("");
+                }
 
-                        if (commandInput != null) {
-                            commandInput.setText("");
-                        }
-
-                        refreshTerminal();
-                    }
-            );
+                refreshTerminal();
+            });
 
         } catch (Exception error) {
             toast("Command gagal diproses.");
         }
     }
 
-    // --------------------------------------------------
     // PHONE STATUS TAB
-    // --------------------------------------------------
-
-    private TextView phoneRam;
-    private TextView phoneStorage;
-    private TextView phoneBattery;
-    private TextView phoneTemperature;
-    private TextView phoneCpu;
-    private TextView phoneAndroid;
-    private TextView phoneWifi;
-    private TextView phoneDevice;
 
     private void buildPhoneTab() {
         content.addView(label("DEVICE MONITOR"));
@@ -1076,9 +900,11 @@ public class MainActivity extends Activity {
         phoneCpu = makeText("--", 12, WHITE, true);
         phoneWifi = makeText("--", 12, WHITE, true);
 
-        addInfo(systemCard, "CPU cores", String.valueOf(
-                Runtime.getRuntime().availableProcessors()
-        ));
+        addInfo(
+                systemCard,
+                "CPU cores",
+                String.valueOf(Runtime.getRuntime().availableProcessors())
+        );
 
         systemCard.addView(phoneCpu);
         space(systemCard, 9);
@@ -1103,9 +929,7 @@ public class MainActivity extends Activity {
 
         try {
             if (phoneDevice != null) {
-                phoneDevice.setText(
-                        Build.MANUFACTURER + " " + Build.MODEL
-                );
+                phoneDevice.setText(Build.MANUFACTURER + " " + Build.MODEL);
             }
 
             if (phoneAndroid != null) {
@@ -1115,31 +939,29 @@ public class MainActivity extends Activity {
                 );
             }
 
-            ActivityManager manager =
-                    (ActivityManager) getSystemService(
-                            ACTIVITY_SERVICE
-                    );
+            ActivityManager manager = (ActivityManager)
+                    getSystemService(ACTIVITY_SERVICE);
 
             ActivityManager.MemoryInfo memory =
                     new ActivityManager.MemoryInfo();
 
-            manager.getMemoryInfo(memory);
+            if (manager != null) {
+                manager.getMemoryInfo(memory);
 
-            long totalRam = memory.totalMem;
-            long availableRam = memory.availMem;
-            long usedRam = totalRam - availableRam;
+                long totalRam = memory.totalMem;
+                long availableRam = memory.availMem;
+                long usedRam = totalRam - availableRam;
 
-            if (phoneRam != null) {
-                phoneRam.setText(
-                        formatBytes(usedRam) + " / " +
-                                formatBytes(totalRam) +
-                                " · Free " + formatBytes(availableRam)
-                );
+                if (phoneRam != null) {
+                    phoneRam.setText(
+                            formatBytes(usedRam) + " / " +
+                                    formatBytes(totalRam) +
+                                    " · Free " + formatBytes(availableRam)
+                    );
+                }
             }
 
-            StatFs stat = new StatFs(
-                    getFilesDir().getAbsolutePath()
-            );
+            StatFs stat = new StatFs(getFilesDir().getAbsolutePath());
 
             if (phoneStorage != null) {
                 phoneStorage.setText(
@@ -1150,9 +972,7 @@ public class MainActivity extends Activity {
 
             Intent batteryIntent = registerReceiver(
                     null,
-                    new android.content.IntentFilter(
-                            Intent.ACTION_BATTERY_CHANGED
-                    )
+                    new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED)
             );
 
             if (batteryIntent != null) {
@@ -1201,9 +1021,8 @@ public class MainActivity extends Activity {
             }
 
             if (phoneWifi != null) {
-                WifiManager wifi =
-                        (WifiManager) getApplicationContext()
-                                .getSystemService(WIFI_SERVICE);
+                WifiManager wifi = (WifiManager)
+                        getApplicationContext().getSystemService(WIFI_SERVICE);
 
                 boolean enabled = wifi != null && wifi.isWifiEnabled();
 
@@ -1218,9 +1037,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    // --------------------------------------------------
     // NETWORK HELPERS
-    // --------------------------------------------------
 
     private interface JsonCallback {
         void onResult(JSONObject result);
@@ -1246,15 +1063,11 @@ public class MainActivity extends Activity {
 
             try {
                 URL url = new URL(localBaseUrl() + path);
-
                 connection = (HttpURLConnection) url.openConnection();
                 connection.setRequestMethod(method);
                 connection.setConnectTimeout(4000);
                 connection.setReadTimeout(4000);
-                connection.setRequestProperty(
-                        "Accept",
-                        "application/json"
-                );
+                connection.setRequestProperty("Accept", "application/json");
 
                 if (body != null) {
                     connection.setDoOutput(true);
@@ -1263,8 +1076,7 @@ public class MainActivity extends Activity {
                             "application/json; charset=UTF-8"
                     );
 
-                    try (OutputStream output =
-                                 connection.getOutputStream()) {
+                    try (OutputStream output = connection.getOutputStream()) {
                         output.write(body.getBytes("UTF-8"));
                     }
                 }
@@ -1294,19 +1106,17 @@ public class MainActivity extends Activity {
                 JSONObject json = new JSONObject(response.toString());
 
                 runOnUiThread(() -> {
-                    if (callback != null) {
+                    if (callback != null && !isFinishing()) {
                         callback.onResult(json);
                     }
                 });
 
             } catch (Exception error) {
                 runOnUiThread(() -> {
-                    if (callback != null && !isFinishing()) {
-                        if (selectedTab == 0 &&
-                                serverStatus != null &&
-                                !ServerService.running) {
-                            serverStatus.setText("OFFLINE");
-                        }
+                    if (selectedTab == 0 && serverStatus != null
+                            && !ServerService.running) {
+                        serverStatus.setText("OFFLINE");
+                        serverStatus.setTextColor(RED);
                     }
                 });
 
@@ -1322,11 +1132,7 @@ public class MainActivity extends Activity {
         if (bytes < 1024) return bytes + " B";
 
         if (bytes < 1024L * 1024L) {
-            return String.format(
-                    Locale.US,
-                    "%.1f KB",
-                    bytes / 1024.0
-            );
+            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
         }
 
         if (bytes < 1024L * 1024L * 1024L) {
@@ -1344,12 +1150,25 @@ public class MainActivity extends Activity {
         );
     }
 
+    private String formatUptime(long seconds) {
+        long days = seconds / 86400;
+        long hours = (seconds % 86400) / 3600;
+        long minutes = (seconds % 3600) / 60;
+        long remainingSeconds = seconds % 60;
+
+        if (days > 0) {
+            return days + "d " + hours + "h " + minutes + "m";
+        }
+
+        if (hours > 0) {
+            return hours + "h " + minutes + "m";
+        }
+
+        return minutes + "m " + remainingSeconds + "s";
+    }
+
     private void toast(String message) {
-        Toast.makeText(
-                this,
-                message,
-                Toast.LENGTH_SHORT
-        ).show();
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     @Override
@@ -1374,4 +1193,4 @@ public class MainActivity extends Activity {
         network.shutdownNow();
         super.onDestroy();
     }
-        }
+    }
