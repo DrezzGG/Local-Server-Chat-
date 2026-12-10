@@ -1,7 +1,4 @@
-package com.drezz.localserverchat;
 
-import android.app.Activity;
-import android.os.Bundle;
 package com.drezz.localserverchat;
 
 import android.app.Activity;
@@ -67,10 +64,7 @@ public class ChatActivity extends Activity {
 
                 try {
                     startActivityForResult(
-                            Intent.createChooser(
-                                    intent,
-                                    "Pilih file"
-                            ),
+                            Intent.createChooser(intent, "Pilih file"),
                             FILE_CHOOSER_REQUEST
                     );
                 } catch (Exception error) {
@@ -114,15 +108,12 @@ public class ChatActivity extends Activity {
                     results = new Uri[count];
 
                     for (int i = 0; i < count; i++) {
-                        results[i] =
-                                data.getClipData()
-                                        .getItemAt(i)
-                                        .getUri();
+                        results[i] = data.getClipData()
+                                .getItemAt(i)
+                                .getUri();
                     }
                 } else if (data.getData() != null) {
-                    results = new Uri[]{
-                            data.getData()
-                    };
+                    results = new Uri[]{data.getData()};
                 }
             }
 
@@ -157,8 +148,7 @@ public class ChatActivity extends Activity {
         }
 
         if (webView != null) {
-            ViewGroup parent =
-                    (ViewGroup) webView.getParent();
+            ViewGroup parent = (ViewGroup) webView.getParent();
 
             if (parent != null) {
                 parent.removeView(webView);
