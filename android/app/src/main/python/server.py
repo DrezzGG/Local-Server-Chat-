@@ -1,4 +1,5 @@
 
+import io
 import json
 import logging
 import os
@@ -9,6 +10,8 @@ import socket
 import threading
 import time
 from collections import deque
+
+import segno
 
 from flask import Flask, Response, jsonify, request, send_file
 from flask_sock import Sock
@@ -354,6 +357,35 @@ def create_app(data_dir):
             websocket="ws://%s:%s/ws" % (ip, port)
         )
 
+    # OFFLINE QR IMAGE
+
+    @app.get("/api/qr.png")
+    def qr_image():
+        ip = get_lan_ip()
+        port = request.environ.get("SERVER_PORT", "8080")
+        url = "http://%s:%s" % (ip, port)
+
+        output = io.BytesIO()
+
+        qr = segno.make(url)
+        qr.save(
+            output,
+            kind="png",
+            scale=6,
+            border=2
+        )
+
+        output.seek(0)
+
+        return Response(
+            output.getvalue(),
+            mimetype="image/png",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff"
+            }
+        )
+
     # USERS
 
     @app.get("/api/users")
@@ -567,6 +599,7 @@ def create_app(data_dir):
                 kind = data.get("type")
 
                 # JOIN
+
                 if client.username is None:
                     if kind != "join":
                         send_error(
@@ -644,6 +677,7 @@ def create_app(data_dir):
                     continue
 
                 # USER LIST
+
                 if kind == "get_users":
                     client.send({
                         "type": "users",
@@ -652,6 +686,7 @@ def create_app(data_dir):
                     continue
 
                 # CONVERSATION LIST
+
                 if kind == "get_conversations":
                     conversations = db.user_conversations(
                         client.user_id
@@ -664,6 +699,7 @@ def create_app(data_dir):
                     continue
 
                 # OPEN PRIVATE CHAT
+
                 if kind == "open_conversation":
                     recipient_id = data.get("user_id")
 
@@ -698,6 +734,7 @@ def create_app(data_dir):
                     continue
 
                 # PRIVATE MESSAGE
+
                 if kind == "private_message":
                     text = data.get("text")
 
