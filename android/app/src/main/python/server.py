@@ -1,13 +1,13 @@
-"""Drezz Local Server-Chat backend."""
 
 import json
+import logging
 import os
 import re
+import secrets
 import shutil
 import socket
 import threading
 import time
-import secrets
 from collections import deque
 
 from flask import Flask, Response, jsonify, request, send_file
@@ -108,9 +108,8 @@ def create_app(data_dir):
     app.extensions["chat_db"] = db
     app.extensions["file_store"] = file_store
 
-    publish_lock = threading.RLock()
-    terminal_lock = threading.RLock()
     terminal_logs = deque(maxlen=TERMINAL_MAX_LINES)
+    terminal_lock = threading.RLock()
 
     session_tokens = {}
     session_lock = threading.RLock()
@@ -156,9 +155,7 @@ def create_app(data_dir):
         return result
 
     def send_users():
-        hub.broadcast({
-            "type": "user_status"
-        })
+        hub.broadcast({"type": "user_status"})
 
     def get_stats():
         try:
@@ -189,7 +186,41 @@ def create_app(data_dir):
             "message": message
         })
 
+    def make_session_token(user_id):
+        token = secrets.token_urlsafe(32)
+
+        with session_lock:
+            session_tokens[token] = user_id
+
+        return token
+
+    def resolve_session(token):
+        if not isinstance(token, str) or not token:
+            return None
+
+        with session_lock:
+            return session_tokens.get(token)
+
+    def request_user_id():
+        token = (
+            request.headers.get("X-Session-Token")
+            or request.form.get("session_token")
+            or request.args.get("session_token")
+        )
+        return resolve_session(token)
+
     def send_private_history(client, conversation_id):
+        if not db.conversation_allowed(
+            conversation_id,
+            client.user_id
+        ):
+            send_error(
+                client,
+                "conversation_forbidden",
+                "Akses percakapan ditolak."
+            )
+            return
+
         messages, more = db.private_history(
             conversation_id,
             limit=HISTORY_LIMIT
@@ -202,21 +233,6 @@ def create_app(data_dir):
             "has_more": more
         })
 
-    def make_session_token(user_id):
-        token = secrets.token_urlsafe(32)
-
-        with session_lock:
-            session_tokens[token] = user_id
-
-        return token
-
-    def resolve_session(token):
-        if not isinstance(token, str):
-            return None
-
-        with session_lock:
-            return session_tokens.get(token)
-
     # ADMIN COMMANDS
 
     admin = None
@@ -225,14 +241,18 @@ def create_app(data_dir):
         admin = AdminCommands(
             db=db,
             file_store=file_store,
-            stop_callback=lambda: app.extensions.get(
-                "server_stop_callback"
-            ) and app.extensions["server_stop_callback"](),
+            stop_callback=lambda: (
+                app.extensions["server_stop_callback"]()
+                if app.extensions.get("server_stop_callback")
+                else None
+            ),
             log_callback=log_event,
             clear_callback=clear_terminal
         )
 
     app.extensions["admin_commands"] = admin
+
+    # BASIC ROUTES
 
     @app.get("/")
     def index():
@@ -278,6 +298,8 @@ def create_app(data_dir):
             storage=get_storage()
         )
 
+    # TERMINAL
+
     @app.get("/api/terminal")
     def terminal():
         with terminal_lock:
@@ -291,7 +313,6 @@ def create_app(data_dir):
 
     @app.post("/api/admin/command")
     def admin_command():
-        # Hanya aplikasi host lokal yang boleh menjalankan command.
         remote = request.remote_addr or ""
 
         if remote not in ("127.0.0.1", "::1"):
@@ -309,9 +330,17 @@ def create_app(data_dir):
         data = request.get_json(silent=True) or {}
         command = data.get("command", "")
 
+        if not isinstance(command, str):
+            return jsonify(
+                ok=False,
+                message="Command tidak valid."
+            ), 400
+
         result = admin.execute(command)
 
         return jsonify(result), 200 if result["ok"] else 400
+
+    # QR INFORMATION
 
     @app.get("/api/qr-info")
     def qr_info():
@@ -325,7 +354,7 @@ def create_app(data_dir):
             websocket="ws://%s:%s/ws" % (ip, port)
         )
 
-    # PRIVATE CHAT
+    # USERS
 
     @app.get("/api/users")
     def api_users():
@@ -334,11 +363,26 @@ def create_app(data_dir):
             users=get_users()
         )
 
+    # FILE HISTORY
+
     @app.get("/api/files")
     def file_history():
+        user_id = request_user_id()
+
+        if not user_id:
+            return jsonify(
+                ok=False,
+                error="Sesi tidak valid."
+            ), 401
+
         return jsonify(
-            files=db.file_history()
+            ok=True,
+            files=db.file_history(
+                user_id=user_id
+            )
         )
+
+    # FILE UPLOAD
 
     @app.post("/api/files")
     def upload_file():
@@ -386,6 +430,8 @@ def create_app(data_dir):
                 error="File tidak ditemukan."
             ), 400
 
+        metadata = None
+
         try:
             metadata = file_store.save(uploaded)
             path = file_store.get_path(metadata["id"])
@@ -399,12 +445,11 @@ def create_app(data_dir):
                 name=metadata["name"],
                 stored_name=os.path.basename(path),
                 size=metadata["size"],
-                uploaded_at=metadata["uploaded_at"]
+                uploaded_at=metadata["uploaded_at"],
+                conversation_id=conversation_id,
+                sender_id=sender_id,
+                recipient_id=recipient_id
             )
-
-            saved["conversation_id"] = conversation_id
-            saved["sender_id"] = sender_id
-            saved["recipient_id"] = recipient_id
 
             log_event(
                 "FILE_UPLOAD",
@@ -429,26 +474,52 @@ def create_app(data_dir):
             ), 201
 
         except ValueError as error:
+            if metadata:
+                file_store.delete(metadata["id"])
+
             return jsonify(
                 ok=False,
                 error=str(error)
             ), 400
 
         except OSError:
+            if metadata:
+                file_store.delete(metadata["id"])
+
             return jsonify(
                 ok=False,
                 error="Penyimpanan HP tidak tersedia."
             ), 507
 
         except Exception:
+            if metadata:
+                file_store.delete(metadata["id"])
+
             app.logger.exception("Upload error")
+
             return jsonify(
                 ok=False,
                 error="Upload gagal."
             ), 500
 
+    # AUTHENTICATED FILE DOWNLOAD
+
     @app.get("/api/files/<file_id>")
     def download_file(file_id):
+        user_id = request_user_id()
+
+        if not user_id:
+            return jsonify(
+                ok=False,
+                error="Sesi tidak valid."
+            ), 401
+
+        if not db.file_allowed(file_id, user_id):
+            return jsonify(
+                ok=False,
+                error="File tidak ditemukan atau akses ditolak."
+            ), 404
+
         metadata = db.get_file(file_id)
 
         if not metadata:
@@ -472,7 +543,7 @@ def create_app(data_dir):
             download_name=metadata["name"]
         )
 
-    # WEBSOCKET
+    # WEBSOCKET CHAT
 
     @sock.route("/ws")
     def websocket_chat(ws):
@@ -517,7 +588,6 @@ def create_app(data_dir):
                         )
                         continue
 
-                    # Satu akun aktif per alamat IP.
                     same_ip = any(
                         user.get("address") == client_ip
                         for user in hub.online_users()
@@ -597,6 +667,9 @@ def create_app(data_dir):
                 if kind == "open_conversation":
                     recipient_id = data.get("user_id")
 
+                    if not isinstance(recipient_id, str):
+                        continue
+
                     if not db.get_user(recipient_id):
                         send_error(
                             client,
@@ -611,6 +684,11 @@ def create_app(data_dir):
                     )
 
                     if not conversation_id:
+                        send_error(
+                            client,
+                            "conversation_invalid",
+                            "Percakapan tidak valid."
+                        )
                         continue
 
                     send_private_history(
@@ -641,6 +719,9 @@ def create_app(data_dir):
 
                     recipient_id = data.get("recipient_id")
 
+                    if not isinstance(recipient_id, str):
+                        continue
+
                     if not db.get_user(recipient_id):
                         send_error(
                             client,
@@ -653,6 +734,9 @@ def create_app(data_dir):
                         client.user_id,
                         recipient_id
                     )
+
+                    if not conversation_id:
+                        continue
 
                     message = db.add_message(
                         client.username,
@@ -707,7 +791,10 @@ def create_app(data_dir):
                         session_tokens.pop(token, None)
 
             if username:
-                log_event("USER_LEAVE", username + " terputus.")
+                log_event(
+                    "USER_LEAVE",
+                    username + " terputus."
+                )
                 send_users()
 
     return app
