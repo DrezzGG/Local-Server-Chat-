@@ -1,8 +1,28 @@
 """Thread-safe WebSocket client manager."""
 
 import json
+import re
 import threading
 import time
+
+
+MAX_TEXT = 2000
+
+_NAME_RE = re.compile(
+    r"^[^\x00-\x1f\x7f<>]{2,24}$"
+)
+
+
+def validate_username(raw):
+    if not isinstance(raw, str):
+        return None
+
+    name = " ".join(raw.split())
+
+    if not _NAME_RE.fullmatch(name):
+        return None
+
+    return name
 
 
 class Client:
@@ -21,12 +41,14 @@ class Client:
         with self.lock:
             if self.closed:
                 raise ConnectionError("Client disconnected")
+
             self.ws.send(data)
 
     def close(self):
         with self.lock:
             if self.closed:
                 return
+
             self.closed = True
 
             try:
@@ -51,7 +73,10 @@ class ChatHub:
                 if current.closed:
                     continue
 
-                if current.username and current.username.casefold() == key:
+                if (
+                    current.username
+                    and current.username.casefold() == key
+                ):
                     return False
 
                 if user_id and current.user_id == user_id:
@@ -61,6 +86,7 @@ class ChatHub:
             client.user_id = user_id
             client.connected_at = time.time()
             client.closed = False
+
             self._clients.append(client)
             return True
 
@@ -75,8 +101,12 @@ class ChatHub:
 
         with self._lock:
             for client in self._clients:
-                if not client.closed and client.user_id == user_id:
+                if (
+                    not client.closed
+                    and client.user_id == user_id
+                ):
                     return client
+
         return None
 
     def get_by_username(self, username):
@@ -93,6 +123,7 @@ class ChatHub:
                     and client.username.casefold() == key
                 ):
                     return client
+
         return None
 
     def is_username_online(self, username):
@@ -100,6 +131,7 @@ class ChatHub:
 
     def send_to_user(self, user_id, obj):
         client = self.get_by_user_id(user_id)
+
         if client is None:
             return False
 
@@ -113,6 +145,7 @@ class ChatHub:
 
     def send_to(self, username, obj):
         client = self.get_by_username(username)
+
         if client is None:
             return False
 
@@ -137,7 +170,10 @@ class ChatHub:
 
     def online_count(self):
         with self._lock:
-            return sum(1 for c in self._clients if not c.closed)
+            return sum(
+                1 for client in self._clients
+                if not client.closed
+            )
 
     def online_users(self):
         now = time.time()
@@ -151,7 +187,10 @@ class ChatHub:
                 "username": client.username,
                 "address": client.address,
                 "connected_at": client.connected_at,
-                "uptime": max(0, int(now - client.connected_at))
+                "uptime": max(
+                    0,
+                    int(now - client.connected_at)
+                )
             }
             for client in targets
             if not client.closed
@@ -159,6 +198,7 @@ class ChatHub:
 
     def stats(self):
         users = self.online_users()
+
         return {
             "online": len(users),
             "users": users
