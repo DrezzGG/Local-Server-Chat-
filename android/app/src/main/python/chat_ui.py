@@ -112,6 +112,92 @@ form#form .field {flex:1}
   header {padding:6px 10px}
   form#form {padding:5px 8px}
 }
+
+/* DREZZ WHATSAPP-INSPIRED UI */
+:root {
+  --bg:#e9edef; --panel:#f0f2f5; --text:#111b21;
+  --muted:#667781; --accent:#008069; --accent-text:#fff;
+  --me:#d9fdd3; --other:#fff; --border:#d1d7db;
+}
+body {
+  background:#d1d7db;
+  font-family:"Segoe UI",Roboto,Arial,sans-serif;
+}
+.view {
+  max-width:100%;
+  width:100%;
+  background:#efeae2;
+}
+header {
+  min-height:60px;
+  padding:9px 15px;
+  background:#008069;
+  color:#fff;
+  border:0;
+  box-shadow:0 1px 3px #0002;
+}
+header .title {font-size:17px;font-weight:600}
+header .sub {color:#d5eee8}
+#status.ok,#status.warn,#status.bad {color:#fff}
+#leave {color:#fff}
+#list {
+  padding:14px 12px;
+  background-color:#efeae2;
+  background-image:radial-gradient(#d9d2c8 .6px,transparent .6px);
+  background-size:18px 18px;
+}
+.row {margin:5px 0}
+.bubble {
+  max-width:85%;
+  padding:7px 10px;
+  border-radius:8px;
+  box-shadow:0 1px 1px #0002;
+  background:#fff;
+}
+.row.me .bubble {background:#d9fdd3}
+.meta {font-size:11px;color:#667781}
+.meta b {color:#008069}
+.text {
+  color:#111b21;
+  font-size:15px;
+  line-height:1.4;
+}
+.file-link {color:#008069;font-weight:600}
+form#form {
+  gap:8px;
+  padding:8px 10px;
+  background:#f0f2f5;
+  border-top:0;
+}
+form#form .field {
+  border:0;
+  border-radius:24px;
+  background:#fff;
+  padding:12px 16px;
+}
+#attachBtn {color:#54656f;font-size:23px}
+form#form .btn:not(.ghost) {
+  border-radius:24px;
+  background:#008069;
+  padding:11px 15px;
+}
+#uploadStatus {background:#f0f2f5}
+#join {background:#f0f2f5}
+#join h1 {color:#008069}
+#join .btn {background:#008069}
+@media(min-width:761px) {
+  .view {
+    max-width:1100px;
+    margin:0 auto;
+    box-shadow:0 0 12px #0002;
+  }
+}
+@media(max-width:420px) {
+  .bubble {max-width:90%}
+  header {padding:8px 12px}
+  form#form {padding:7px}
+  form#form .field {min-width:0;font-size:16px}
+}
 </style>
 </head>
 <body>
