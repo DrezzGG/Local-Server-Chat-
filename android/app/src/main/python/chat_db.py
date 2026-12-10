@@ -1,18 +1,12 @@
-"""Penyimpanan riwayat chat (SQLite).
 
-Satu koneksi baru per operasi, jadi aman dipakai dari banyak thread
-(satu thread per koneksi WebSocket). Penulisan diserialkan dengan lock.
+"""SQLite persistence for chat messages and uploaded files."""
 
-Sengaja TIDAK memakai WAL: data_dir dari ServerService adalah
-getExternalFilesDir(), dan WAL butuh file -shm yang di-mmap, yang belum
-tentu jalan di storage eksternal Android. Mode journal default lebih aman.
-"""
 import os
 import sqlite3
 import threading
 import time
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 class ChatDB:
@@ -28,27 +22,44 @@ class ChatDB:
         return conn
 
     def _init_schema(self):
-        conn = self._connect()
-        try:
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            if version < 1:
-                conn.executescript(
-                    """
-                    CREATE TABLE IF NOT EXISTS messages (
-                        id         INTEGER PRIMARY KEY AUTOINCREMENT,
-                        sender     TEXT NOT NULL,
-                        body       TEXT NOT NULL,
-                        created_at REAL NOT NULL
-                    );
-                    PRAGMA user_version = 1;
-                    """
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                version = conn.execute(
+                    "PRAGMA user_version"
+                ).fetchone()[0]
+
+                if version < 1:
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS messages (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            sender TEXT NOT NULL,
+                            body TEXT NOT NULL,
+                            created_at REAL NOT NULL
+                        )
+                    """)
+
+                if version < 2:
+                    conn.execute("""
+                        CREATE TABLE IF NOT EXISTS files (
+                            id TEXT PRIMARY KEY,
+                            sender TEXT NOT NULL,
+                            name TEXT NOT NULL,
+                            stored_name TEXT NOT NULL,
+                            size INTEGER NOT NULL,
+                            uploaded_at REAL NOT NULL
+                        )
+                    """)
+
+                conn.execute(
+                    "PRAGMA user_version = 2"
                 )
-            conn.commit()
-        finally:
-            conn.close()
+                conn.commit()
+            finally:
+                conn.close()
 
     @staticmethod
-    def _to_dict(row):
+    def _message_dict(row):
         return {
             "id": row["id"],
             "sender": row["sender"],
@@ -56,77 +67,182 @@ class ChatDB:
             "ts": row["created_at"],
         }
 
+    @staticmethod
+    def _file_dict(row):
+        return {
+            "id": row["id"],
+            "sender": row["sender"],
+            "name": row["name"],
+            "size": row["size"],
+            "uploaded_at": row["uploaded_at"],
+        }
+
     def add_message(self, sender, body):
-        """Simpan pesan, kembalikan dict pesan lengkap dengan id."""
         ts = time.time()
+
         with self._write_lock:
             conn = self._connect()
             try:
                 cur = conn.execute(
-                    "INSERT INTO messages (sender, body, created_at) VALUES (?, ?, ?)",
+                    """INSERT INTO messages
+                    (sender, body, created_at)
+                    VALUES (?, ?, ?)""",
                     (sender, body, ts),
                 )
                 conn.commit()
-                return {"id": cur.lastrowid, "sender": sender, "text": body, "ts": ts}
+
+                return {
+                    "id": cur.lastrowid,
+                    "sender": sender,
+                    "text": body,
+                    "ts": ts,
+                }
             finally:
                 conn.close()
 
     def max_id(self):
-        """Id pesan terbaru, 0 kalau belum ada pesan."""
         conn = self._connect()
         try:
-            row = conn.execute("SELECT MAX(id) FROM messages").fetchone()
+            row = conn.execute(
+                "SELECT MAX(id) FROM messages"
+            ).fetchone()
             return row[0] or 0
         finally:
             conn.close()
 
     def history(self, before=None, limit=50):
-        """Ambil pesan, urut lama -> baru.
-
-        - tanpa argumen : `limit` pesan terbaru
-        - before=ID     : `limit` pesan tepat sebelum ID tersebut
-
-        Mengembalikan (daftar_pesan, has_more). has_more = masih ada pesan
-        yang lebih lama dari yang dikembalikan.
-        """
         limit = max(1, min(int(limit), 200))
-        where = ""
         params = []
+        where = ""
+
         if before is not None:
             where = "WHERE id < ?"
             params.append(int(before))
-        sql = (
-            "SELECT id, sender, body, created_at FROM messages "
-            + where
-            + " ORDER BY id DESC LIMIT ?"
-        )
+
         params.append(limit + 1)
-        conn = self._connect()
-        try:
-            rows = conn.execute(sql, params).fetchall()
-        finally:
-            conn.close()
-        has_more = len(rows) > limit
-        rows = rows[:limit]
-        rows.reverse()
-        return [self._to_dict(r) for r in rows], has_more
 
-    def since(self, after_id, limit=200):
-        """Pesan SETELAH after_id, urut lama -> baru, dimulai dari yang
-        paling dekat dengan after_id (supaya tidak ada pesan yang terlewat).
-
-        Mengembalikan (daftar_pesan, has_more). has_more = masih ada pesan
-        yang LEBIH BARU; panggil lagi dengan id terakhir untuk halaman berikutnya.
-        """
-        limit = max(1, min(int(limit), 200))
         conn = self._connect()
         try:
             rows = conn.execute(
-                "SELECT id, sender, body, created_at FROM messages "
-                "WHERE id > ? ORDER BY id ASC LIMIT ?",
+                """
+                SELECT id, sender, body, created_at
+                FROM messages
+                """ + where + """
+                ORDER BY id DESC LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        finally:
+            conn.close()
+
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        rows.reverse()
+
+        return [
+            self._message_dict(row) for row in rows
+        ], has_more
+
+    def since(self, after_id, limit=200):
+        limit = max(1, min(int(limit), 200))
+
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, sender, body, created_at
+                FROM messages
+                WHERE id > ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
                 (int(after_id), limit + 1),
             ).fetchall()
         finally:
             conn.close()
+
         has_more = len(rows) > limit
-        return [self._to_dict(r) for r in rows[:limit]], has_more
+
+        return [
+            self._message_dict(row)
+            for row in rows[:limit]
+        ], has_more
+
+    def add_file(self, file_id, sender, name,
+                 stored_name, size, uploaded_at=None):
+        uploaded_at = uploaded_at or time.time()
+
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO files
+                    (id, sender, name, stored_name, size, uploaded_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        file_id,
+                        sender,
+                        name,
+                        stored_name,
+                        int(size),
+                        uploaded_at,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        return {
+            "id": file_id,
+            "sender": sender,
+            "name": name,
+            "size": int(size),
+            "uploaded_at": uploaded_at,
+        }
+
+    def get_file(self, file_id):
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM files WHERE id = ?",
+                (file_id,),
+            ).fetchone()
+
+            return dict(row) if row else None
+        finally:
+            conn.close()
+
+    def file_history(self, limit=100):
+        limit = max(1, min(int(limit), 200))
+
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT * FROM files
+                ORDER BY uploaded_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+            return [
+                self._file_dict(row) for row in rows
+            ]
+        finally:
+            conn.close()
+
+    def delete_file(self, file_id):
+        with self._write_lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "DELETE FROM files WHERE id = ?",
+                    (file_id,),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
