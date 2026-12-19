@@ -549,14 +549,36 @@ class ChatDB:
             conn.close()
 
     def file_allowed(self, file_id, user_id):
+        if not user_id or not self.get_user(user_id):
+            return False
         conn = self._connect()
         try:
             row = conn.execute("""
                 SELECT 1 FROM files
                 WHERE id = ?
-                AND (sender_id = ? OR recipient_id = ?)
-            """, (file_id, user_id, user_id)).fetchone()
+                AND (
+                    sender_id = ? OR recipient_id = ?
+                    OR conversation_id = 'global'
+                    OR conversation_id IN (
+                        SELECT conversation_id FROM conversations
+                        WHERE user_a = ? OR user_b = ?
+                    )
+                )
+            """, (
+                file_id, user_id, user_id, user_id, user_id
+            )).fetchone()
             return row is not None
+        finally:
+            conn.close()
+
+    def conversation_members(self, conversation_id):
+        conn = self._connect()
+        try:
+            row = conn.execute("""
+                SELECT user_a, user_b FROM conversations
+                WHERE conversation_id = ?
+            """, (conversation_id,)).fetchone()
+            return [row["user_a"], row["user_b"]] if row else []
         finally:
             conn.close()
 

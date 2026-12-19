@@ -112,6 +112,15 @@ def stop_server():
             return "already-stopped"
 
         try:
+            # Stop accepting queued downloads when the host stops.
+            if app is not None:
+                downloader = app.extensions.get("download_manager")
+                if downloader is not None:
+                    try:
+                        downloader.close()
+                    except Exception:
+                        logging.exception("Gagal menutup downloader")
+
             # Batalkan timer admin jika server dihentikan manual.
             if app is not None:
                 admin = app.extensions.get("admin_commands")
