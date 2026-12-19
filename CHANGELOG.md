@@ -13,6 +13,7 @@
 - Launcher icon and application label.
 
 ### Improved
+- Fixed file authorization so global-room downloads still require a registered, authenticated user.
 - Host terminal refresh interval reduced to approximately 0.9 seconds while open.
 - Admin command module rebuilt with an explicit allow-list; arbitrary shell execution is not supported.
 - README and GitHub Actions updated for the beta branch and test-first builds.
