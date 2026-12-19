@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
                 refreshPhoneStatus();
             }
 
-            handler.postDelayed(this, 3000);
+            handler.postDelayed(this, selectedTab == 1 ? 900 : 3000);
         }
     };
 
