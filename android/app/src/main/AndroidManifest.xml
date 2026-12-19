@@ -10,7 +10,8 @@
 
     <application
         android:allowBackup="false"
-        android:label="Drezz Server-Chat"
+        android:label="Drezz Local Chat"
+        android:icon="@drawable/ic_launcher"
         android:usesCleartextTraffic="true"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
