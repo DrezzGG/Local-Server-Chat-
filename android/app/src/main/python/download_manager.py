@@ -189,13 +189,11 @@ class DownloadManager:
                 filename = title + ".mp4"
                 def __init__(self, path):
                     self.stream = open(path, "rb")
+            upload = Upload(source)
             try:
-                metadata = self.file_store.save(Upload(source))
+                metadata = self.file_store.save(upload)
             finally:
-                try:
-                    Upload.stream.close()
-                except Exception:
-                    pass
+                upload.stream.close()
             path = self.file_store.get_path(metadata["id"])
             saved = self.db.add_file(
                 file_id=metadata["id"], sender="Drezz Bot",
