@@ -23,6 +23,11 @@ from chat_ui import CHAT_HTML
 from file_store import FileStore
 
 try:
+    from download_manager import DownloadManager
+except ImportError:
+    DownloadManager = None
+
+try:
     from admin_commands import AdminCommands
 except ImportError:
     AdminCommands = None
@@ -254,6 +259,70 @@ def create_app(data_dir):
         )
 
     app.extensions["admin_commands"] = admin
+
+    def broadcast_conversation(conversation_id, payload, extra_user_id=None):
+        if conversation_id == "global":
+            hub.broadcast(payload)
+            return
+        recipients = db.conversation_members(conversation_id)
+        if extra_user_id and extra_user_id not in recipients:
+            recipients.append(extra_user_id)
+        for user_id in recipients:
+            hub.send_to_user(user_id, payload)
+
+    def download_event(job, event):
+        conversation_id = job.get("conversation_id", "global")
+        requester_id = job.get("requester_id")
+        status = job.get("status")
+        if status == "completed":
+            file_data = job.get("file")
+            if file_data:
+                broadcast_conversation(conversation_id, {"type": "file", "file": file_data}, requester_id)
+            message = db.add_message("Drezz Bot", "Download selesai: " + str(job.get("title") or "Video"), conversation_id)
+            message["created_at"] = message["ts"]
+            broadcast_conversation(conversation_id, {"type": "message", "message": message}, requester_id)
+            log_event("DOWNLOAD_DONE", job.get("title", "Video"))
+        elif status == "failed":
+            message = db.add_message("Drezz Bot", "Download gagal: " + str(job.get("error") or "Terjadi kesalahan."), conversation_id)
+            message["created_at"] = message["ts"]
+            broadcast_conversation(conversation_id, {"type": "message", "message": message}, requester_id)
+            log_event("DOWNLOAD_FAILED", job.get("error", "unknown"))
+        elif status == "queued":
+            message = db.add_message("Drezz Bot", "Download masuk antrean. Job: " + job["id"][:8], conversation_id)
+            message["created_at"] = message["ts"]
+            broadcast_conversation(conversation_id, {"type": "message", "message": message}, requester_id)
+            log_event("DOWNLOAD_QUEUED", job["id"][:8])
+        elif status == "downloading":
+            broadcast_conversation(conversation_id, {"type": "download_progress", "job": {"id": job["id"], "status": status, "progress": job.get("progress", 0), "title": job.get("title", "Video")}}, requester_id)
+
+    downloader = None
+    if DownloadManager is not None:
+        try:
+            downloader = DownloadManager(data_dir, file_store, db, download_event)
+        except Exception:
+            app.logger.exception("Downloader initialization failed")
+    app.extensions["download_manager"] = downloader
+
+    def request_video_download(client, url, quality, conversation_id, recipient_id=None):
+        if downloader is None:
+            send_error(client, "downloader_unavailable", "Downloader belum tersedia pada build ini.")
+            return
+        try:
+            job = downloader.submit(url=url, requester_id=client.user_id, requester_name=client.username, conversation_id=conversation_id, recipient_id=recipient_id, quality=quality)
+            client.send({"type": "download_job", "job": job})
+        except (ValueError, RuntimeError) as error:
+            send_error(client, "download_rejected", str(error))
+
+    def handle_download_command(client, text, conversation_id, recipient_id=None):
+        parts = text.strip().split(None, 1)
+        command = parts[0].lower()
+        if command not in ("/download", "/downloadhd"):
+            return False
+        if len(parts) != 2:
+            send_error(client, "download_usage", "Format: /download URL atau /downloadhd URL")
+            return True
+        request_video_download(client, parts[1].strip(), "hd" if command == "/downloadhd" else "standard", conversation_id, recipient_id)
+        return True
 
     # BASIC ROUTES
 
@@ -676,6 +745,31 @@ def create_app(data_dir):
                     send_users()
                     continue
 
+                # OPEN PINNED GLOBAL CHAT
+                if kind == "open_global":
+                    messages, more = db.history(limit=HISTORY_LIMIT)
+                    client.send({"type": "history", "conversation_id": "global", "messages": messages, "has_more": more})
+                    continue
+
+                # GLOBAL CHAT MESSAGE
+                if kind == "global_message":
+                    text = data.get("text")
+                    if not isinstance(text, str):
+                        continue
+                    text = text.strip()
+                    if not text:
+                        continue
+                    if len(text) > MAX_TEXT:
+                        send_error(client, "message_too_long", "Pesan maksimal 2000 karakter.")
+                        continue
+                    if handle_download_command(client, text, "global"):
+                        continue
+                    message = db.add_message(client.username, text, "global")
+                    message.update({"sender_id": client.user_id, "created_at": message["ts"]})
+                    hub.broadcast({"type": "message", "message": message})
+                    log_event("GLOBAL_MESSAGE", client.username)
+                    continue
+
                 # USER LIST
 
                 if kind == "get_users":
@@ -773,6 +867,9 @@ def create_app(data_dir):
                     )
 
                     if not conversation_id:
+                        continue
+
+                    if handle_download_command(client, text, conversation_id, recipient_id):
                         continue
 
                     message = db.add_message(
