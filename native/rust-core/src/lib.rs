@@ -4,8 +4,17 @@ use jni::JNIEnv;
 
 const MAX_CHECKSUM_BYTES: i32 = 1024 * 1024;
 
-/// Fast, non-cryptographic checksum for small in-memory buffers.
-/// Do not use this value for authentication, signatures, or file integrity.
+/// Fast, non-cryptographic FNV-1a checksum for small in-memory buffers.
+/// Never use this value for authentication, signatures, or security decisions.
+fn checksum(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_drezz_localserverchat_RustCore_nativeChecksum(
     mut env: JNIEnv,
@@ -25,12 +34,25 @@ pub extern "system" fn Java_com_drezz_localserverchat_RustCore_nativeChecksum(
         Err(_) => return -1,
     };
 
-    // Process the complete small buffer in one JNI call to avoid per-byte
-    // JNI overhead. Large file streaming belongs in a separate API.
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash ^= byte as u8 as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
+    checksum(&bytes) as jlong
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checksum;
+
+    #[test]
+    fn checksum_is_stable_for_known_input() {
+        assert_eq!(checksum(b"hello"), 0xa430d84680aabd0b);
     }
-    hash as jlong
+
+    #[test]
+    fn checksum_handles_empty_input() {
+        assert_eq!(checksum(b""), 0xcbf29ce484222325);
+    }
+
+    #[test]
+    fn checksum_distinguishes_different_inputs() {
+        assert_ne!(checksum(b"chat"), checksum(b"file"));
+    }
 }
