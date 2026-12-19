@@ -19,7 +19,7 @@ Drezz Local Server-Chat turns an Android phone into a local-network chat server.
 
 ### Drezz Bot Video Queue
 - `/download URL` — request a standard-quality public video.
-- `/downloadhd URL` — request the best available MP4 format.
+- `/downloadhd URL` — request the best available single-file video format.
 - Queue-based background processing.
 - Bot posts queued, progress, completed, and failed status in the originating room.
 - Finished files are shared back into that global or private conversation.
@@ -69,7 +69,7 @@ A debug APK is for testing. Keep the same release signing key for future install
 ## Known Beta Limitations
 
 - Video extraction depends on YouTube/TikTok changing their public site formats; some URLs or formats may fail.
-- HD depends on the source offering a compatible single-file MP4 stream; no FFmpeg merge step is bundled.
+- HD depends on the source offering a compatible single-file video stream; no FFmpeg merge step is bundled.
 - The terminal refreshes frequently but currently uses short-interval polling rather than a persistent terminal event socket.
 - Host performance, simultaneous clients, download speed and storage capacity depend on the Android device and local network.
 - This is a beta release; test chat, uploads, downloads and server restart behavior before relying on it.
