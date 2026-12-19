@@ -219,8 +219,15 @@ class DownloadManager:
             if self._closed:
                 return
             self._closed = True
+        # Cancel pending jobs on server shutdown; the active job is allowed
+        # to finish, then the sentinel terminates the daemon worker.
+        while True:
+            try:
+                self._queue.get_nowait()
+                self._queue.task_done()
+            except queue.Empty:
+                break
         try:
             self._queue.put_nowait(None)
         except queue.Full:
-            # Daemon worker will finish queued work before it sees shutdown.
             pass
