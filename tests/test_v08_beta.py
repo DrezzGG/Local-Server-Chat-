@@ -11,6 +11,7 @@ sys.path.insert(
 from chat_db import ChatDB
 from download_manager import validate_video_url
 from admin_commands import AdminCommands
+from chat_ui import CHAT_HTML
 
 
 class DownloadUrlTests(unittest.TestCase):
@@ -88,6 +89,14 @@ class AdminCommandTests(unittest.TestCase):
             self.assertFalse(admin.execute("python -c print(1)")["ok"])
             self.assertFalse(admin.execute("/limit -1")["ok"])
             admin.close()
+
+
+
+class ChatUiTests(unittest.TestCase):
+    def test_global_room_and_download_help_are_present(self):
+        self.assertIn('id="globalPin"', CHAT_HTML)
+        self.assertIn('type:"global_message"', CHAT_HTML)
+        self.assertIn("/downloadhd URL", CHAT_HTML)
 
 
 if __name__ == "__main__":
