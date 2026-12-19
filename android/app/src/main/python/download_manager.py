@@ -64,7 +64,8 @@ class DownloadManager:
             "id": job_id, "status": "queued", "progress": 0,
             "title": "Video", "error": "", "created_at": time.time(),
             "requester_id": requester_id, "requester_name": requester_name,
-            "conversation_id": conversation_id, "recipient_id": recipient_id or requester_id,\n            "quality": quality, "file": None
+            "conversation_id": conversation_id, "recipient_id": recipient_id or requester_id,
+            "quality": quality, "file": None
         }
         with self._lock:
             if self._closed:
