@@ -549,6 +549,8 @@ class ChatDB:
             conn.close()
 
     def file_allowed(self, file_id, user_id):
+        if not user_id or not self.get_user(user_id):
+            return False
         conn = self._connect()
         try:
             row = conn.execute("""
