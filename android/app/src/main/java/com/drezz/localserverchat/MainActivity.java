@@ -984,13 +984,13 @@ public class MainActivity extends Activity {
         ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
         if (manager != null) manager.getMemoryInfo(memory);
 
-        String report = "Drezz Local Server-Chat diagnostics\\n"
-                + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\\n"
-                + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\\n"
-                + "ABI: " + Build.SUPPORTED_ABIS[0] + "\\n"
-                + "CPU cores: " + Runtime.getRuntime().availableProcessors() + "\\n"
-                + "Available RAM: " + formatBytes(memory.availMem) + "\\n"
-                + "Server: " + (ServerService.running ? "running" : "stopped") + "\\n"
+        String report = "Drezz Local Server-Chat diagnostics\n"
+                + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\n"
+                + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\n"
+                + "ABI: " + Build.SUPPORTED_ABIS[0] + "\n"
+                + "CPU cores: " + Runtime.getRuntime().availableProcessors() + "\n"
+                + "Available RAM: " + formatBytes(memory.availMem) + "\n"
+                + "Server: " + (ServerService.running ? "running" : "stopped") + "\n"
                 + "Port: " + ServerService.PORT;
 
         Intent share = new Intent(Intent.ACTION_SEND);
