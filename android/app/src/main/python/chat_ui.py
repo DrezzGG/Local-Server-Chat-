@@ -26,7 +26,7 @@ body{background:var(--bg);color:var(--text);font:14px Arial,sans-serif}
 button,input{font:inherit}
 button{cursor:pointer}
 #app{
- height:100vh;height:100dvh;
+ height:var(--app-height,100vh);min-height:0;
  display:flex;flex-direction:column;
  max-width:1100px;margin:auto
 }
@@ -224,7 +224,7 @@ header{
  <div class="composer">
   <button class="attach" id="attachBtn">＋</button>
   <input id="messageInput" maxlength="2000"
-   placeholder="Ketik pesan... (/download URL, /downloadhd URL)" autocomplete="off">
+   placeholder="Ketik pesan..." autocomplete="off">
   <button class="btn" id="sendBtn">Kirim</button>
  </div>
 
@@ -603,6 +603,21 @@ function sendMessage(){
 $("sendBtn").onclick=sendMessage;
 $("globalPin").onclick=openGlobalChat;
 
+function updateKeyboardLayout(){
+ const viewport=window.visualViewport;
+ const height=viewport?viewport.height:window.innerHeight;
+ document.documentElement.style.setProperty("--app-height",Math.max(240,height)+"px");
+}
+window.addEventListener("resize",updateKeyboardLayout);
+if(window.visualViewport){
+ window.visualViewport.addEventListener("resize",updateKeyboardLayout);
+ window.visualViewport.addEventListener("scroll",updateKeyboardLayout);
+}
+updateKeyboardLayout();
+$("messageInput").addEventListener("focus",()=>{
+ updateKeyboardLayout();
+ setTimeout(()=>{$("messages").scrollTop=$("messages").scrollHeight;},120);
+});
 $("messageInput").addEventListener("keydown",event=>{
  if(event.key==="Enter"){
   event.preventDefault();
@@ -750,7 +765,11 @@ $("username").addEventListener("keydown",event=>{
 
 try{
  const saved=localStorage.getItem("drezz_username");
- if(saved)$("username").value=saved;
+ if(saved){
+  $("username").value=saved;
+  username=saved;
+  join();
+ }
 }catch(error){}
 
 })();
