@@ -32,10 +32,15 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Setup Android NDK
+      - name: Setup Android SDK and NDK
         uses: android-actions/setup-android@v3
         with:
-          ndk-version: "27.2.12479018"
+          packages: |
+            ndk;27.2.12479018
+
+      - name: Export Android NDK path
+        shell: bash
+        run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -73,37 +78,25 @@ jobs:
           set -euo pipefail
           set +x
           umask 077
-
           if [ -z "${SIGNING_BUNDLE_B64:-}" ]; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "Signing secret belum tersedia. Menggunakan debug build."
             exit 0
           fi
-
           python3 - "$RUNNER_TEMP/release.p12" "$GITHUB_ENV" <<'PY'
-          import base64
-          import json
-          import os
-          import re
-          import sys
-
+          import base64, json, os, re, sys
           encoded = os.environ["SIGNING_BUNDLE_B64"]
           if len(encoded) > 45000:
               raise SystemExit("Signing bundle terlalu besar.")
           try:
-              raw = base64.b64decode(encoded, validate=True)
-              data = json.loads(raw)
+              data = json.loads(base64.b64decode(encoded, validate=True))
           except Exception:
               raise SystemExit("Signing bundle tidak valid.")
-
           required = {"format", "alias", "store_password", "keystore_b64", "sha256"}
           if not isinstance(data, dict) or set(data) != required:
               raise SystemExit("Struktur signing bundle tidak sesuai.")
-          if data["format"] != "DREZZ_SIGNING_BUNDLE_V1":
-              raise SystemExit("Versi signing bundle tidak dikenal.")
-          if data["alias"] != "drezz":
-              raise SystemExit("Alias keystore tidak sesuai.")
-
+          if data["format"] != "DREZZ_SIGNING_BUNDLE_V1" or data["alias"] != "drezz":
+              raise SystemExit("Identitas signing bundle tidak sesuai.")
           password = data["store_password"]
           if not isinstance(password, str) or not password:
               raise SystemExit("Password keystore tidak valid.")
@@ -115,11 +108,9 @@ jobs:
               raise SystemExit("Isi keystore tidak valid.")
           if len(keystore) < 100:
               raise SystemExit("Ukuran keystore tidak valid.")
-
           with open(sys.argv[1], "wb") as f:
               f.write(keystore)
           os.chmod(sys.argv[1], 0o600)
-
           values = {
               "SIGNING_STORE_FILE": sys.argv[1],
               "SIGNING_KEY_ALIAS": data["alias"],
@@ -134,9 +125,7 @@ jobs:
                   f.write(f"{key}={value}\n")
           print("::add-mask::" + password)
           PY
-
           echo "available=true" >> "$GITHUB_OUTPUT"
-          echo "Signing bundle berhasil dibaca."
 
       - name: Verify signing keystore
         if: steps.signing.outputs.available == 'true'
@@ -144,30 +133,12 @@ jobs:
         run: |
           set -euo pipefail
           set +x
-          [ -f "$SIGNING_STORE_FILE" ] || {
-            echo "::error::File keystore tidak ditemukan."
-            exit 1
-          }
-          LIST="$(keytool -list -v \
-            -keystore "$SIGNING_STORE_FILE" \
-            -storetype PKCS12 \
-            -alias "$SIGNING_KEY_ALIAS" \
-            -storepass:env SIGNING_STORE_PASSWORD)"
-          printf '%s\n' "$LIST" | grep -q 'PrivateKeyEntry' || {
-            echo "::error::Keystore tidak memiliki private key."
-            exit 1
-          }
-          ACTUAL_FP="$(printf '%s\n' "$LIST" |
-            sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1)"
-          NORMAL_EXPECTED="$(printf '%s' "$SIGNING_EXPECTED_SHA256" |
-            tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          NORMAL_ACTUAL="$(printf '%s' "$ACTUAL_FP" |
-            tr -d ':' | tr '[:lower:]' '[:upper:]')"
-          [ -n "$ACTUAL_FP" ] && [ "$NORMAL_EXPECTED" = "$NORMAL_ACTUAL" ] || {
-            echo "::error::Fingerprint signing tidak cocok."
-            exit 1
-          }
-          echo "Keystore valid."
+          LIST="$(keytool -list -v -keystore "$SIGNING_STORE_FILE" -storetype PKCS12 -alias "$SIGNING_KEY_ALIAS" -storepass:env SIGNING_STORE_PASSWORD)"
+          printf '%s\n' "$LIST" | grep -q 'PrivateKeyEntry'
+          ACTUAL_FP="$(printf '%s\n' "$LIST" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | head -n 1)"
+          NORMAL_EXPECTED="$(printf '%s' "$SIGNING_EXPECTED_SHA256" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          NORMAL_ACTUAL="$(printf '%s' "$ACTUAL_FP" | tr -d ':' | tr '[:lower:]' '[:upper:]')"
+          [ -n "$ACTUAL_FP" ] && [ "$NORMAL_EXPECTED" = "$NORMAL_ACTUAL" ]
 
       - name: Build signed release APK
         if: steps.signing.outputs.available == 'true'
