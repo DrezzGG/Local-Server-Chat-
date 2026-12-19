@@ -56,7 +56,7 @@ class DownloadManager:
         )
         self._worker.start()
 
-    def submit(self, url, requester_id, requester_name, conversation_id):
+    def submit(self, url, requester_id, requester_name, conversation_id, recipient_id=None, quality="standard"):
         if not validate_video_url(url):
             raise ValueError("Gunakan URL HTTPS publik YouTube/TikTok yang valid.")
         job_id = uuid.uuid4().hex
@@ -64,7 +64,7 @@ class DownloadManager:
             "id": job_id, "status": "queued", "progress": 0,
             "title": "Video", "error": "", "created_at": time.time(),
             "requester_id": requester_id, "requester_name": requester_name,
-            "conversation_id": conversation_id, "file": None
+            "conversation_id": conversation_id, "recipient_id": recipient_id or requester_id,\n            "quality": quality, "file": None
         }
         with self._lock:
             if self._closed:
@@ -155,7 +155,7 @@ class DownloadManager:
                 )
 
         options = {
-            "format": "best[ext=mp4]/best",
+            "format": ("best[ext=mp4]/best" if job.get("quality") == "hd" else "best[height<=720][ext=mp4]/best[ext=mp4]/best"),
             "outtmpl": output_template,
             "noplaylist": True,
             "quiet": True,
@@ -202,7 +202,7 @@ class DownloadManager:
                 name=metadata["name"], stored_name=metadata["stored_name"],
                 size=metadata["size"], uploaded_at=metadata["uploaded_at"],
                 conversation_id=conversation_id,
-                sender_id=requester_id, recipient_id=requester_id
+                sender_id=requester_id, recipient_id=job["recipient_id"]
             )
             self._update(
                 job_id, status="completed", progress=100,
