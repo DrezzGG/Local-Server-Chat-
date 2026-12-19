@@ -765,7 +765,7 @@ public class MainActivity extends Activity {
         addInfo(commands, "/unban [ID]", "Unban user");
         addInfo(commands, "/stop [minutes]", "Auto stop");
         addInfo(commands, "/clear", "Clear terminal view");
-        addInfo(commands, "/chatclear", "Clear chat history");
+        addInfo(commands, "/chatclear CONFIRM", "Clear chat history");
 
         addCard(content, commands);
     }
