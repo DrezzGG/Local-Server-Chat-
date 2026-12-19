@@ -156,7 +156,7 @@ class DownloadManager:
                 )
 
         options = {
-            "format": ("best[ext=mp4]/best[ext=webm]/best" if job.get("quality") == "hd" else "best[height<=720][ext=mp4]/best[height<=720][ext=webm]/best[height<=720]/best"),
+            "format": ("best[ext=mp4]/best[ext=webm]/best" if job.get("quality") == "hd" else "best[height<=720][ext=mp4]/best[height<=720][ext=webm]/best[height<=720]/best[ext=mp4]/best[ext=webm]/best"),
             "outtmpl": output_template,
             "noplaylist": True,
             "quiet": True,
@@ -189,11 +189,15 @@ class DownloadManager:
             size = os.path.getsize(source)
             if size <= 0 or size > MAX_DOWNLOAD_BYTES:
                 raise RuntimeError("Ukuran video tidak diizinkan.")
+            actual_extension = os.path.splitext(source)[1].lower().lstrip(".")
+            if actual_extension not in ("mp4", "webm", "mov", "m4v"):
+                raise RuntimeError("Format video hasil download tidak didukung.")
+            safe_title = re.sub(r"[^A-Za-z0-9 _.-]", "_", title).strip(" ._")[:90] or "video"
             class Upload:
                 def __init__(self, path, filename):
                     self.filename = filename
                     self.stream = open(path, "rb")
-            upload = Upload(source, title + "." + extension)
+            upload = Upload(source, safe_title + "." + actual_extension)
             try:
                 metadata = self.file_store.save(upload)
             finally:
