@@ -1,13 +1,33 @@
 # Drezz Local Server-Chat
 
-**Version:** 0.8.0 Beta  
+**Version:** 0.9.0 Beta  
 **Platform:** Android 8.0+ (API 26+)  
 **Application ID:** `com.drezz.localserverchat`  
 **Architectures:** `armeabi-v7a`, `arm64-v8a`
 
 Drezz Local Server-Chat turns an Android phone into a local-network chat server. Devices on the same Wi-Fi or hotspot can join from a browser; the host can manage the server and join the chat from the Android app.
 
-## v0.8.0 Beta — Big Update
+## v0.9.0 Beta — Hybrid Runtime Foundation
+
+Version 0.9 starts the transition to a hybrid Kotlin + Python + Rust architecture while retaining the existing v0.8 backend and user-facing behavior.
+
+### Runtime responsibilities
+- **Kotlin / Java:** Android UI, foreground service, lifecycle and platform integration.
+- **Python 3.11 / Chaquopy:** existing Flask backend, WebSocket chat, SQLite, administration, file handling and download queue.
+- **Rust:** optional native Android library for batched, performance-sensitive utility work through JNI.
+- **Fallback:** Rust helpers include a Java fallback so the app does not depend on native loading to preserve basic behavior.
+
+### Rust core
+- Rust crate: `native/rust-core`.
+- JNI library name: `libdrezz_core.so`.
+- Android ABIs: `armeabi-v7a` and `arm64-v8a`.
+- Initial utility: batched FNV-1a 64-bit checksum exposed by `RustCore`.
+- The checksum is non-cryptographic and is not suitable for authentication, signatures or security verification.
+- GitHub Actions cross-compiles both Android ABIs with the Android NDK and Cargo NDK.
+
+The Rust layer is intentionally introduced incrementally. Existing Python services are not rewritten just to move code into Rust; this avoids unnecessary JNI overhead, duplicated logic and regressions on lower-memory Android devices.
+
+## Retained v0.8 features
 
 ### Chat
 - Pinned **CHATGLOBAL** room at the top of the chat list.
@@ -48,18 +68,9 @@ Drezz Local Server-Chat turns an Android phone into a local-network chat server.
 
 Send download commands as chat messages in CHATGLOBAL or a private conversation. The bot replies in the same room.
 
-## Architecture
-
-- **Android / Java:** host application, foreground service, dashboard and WebView.
-- **Chaquopy / Python 3.11:** embedded backend runtime.
-- **Flask + Flask-Sock:** HTTP routes and WebSocket chat.
-- **SQLite:** user, conversation, message and file metadata.
-- **yt-dlp:** optional public video extraction and download worker.
-- **GitHub Actions:** automated backend tests and APK builds.
-
 ## Build
 
-Open **Actions → Build Drezz Local Server Chat** and run the workflow, or push to `release/**`. The workflow runs Python unit tests before Gradle assembles the APK.
+GitHub Actions builds the Rust native libraries for both Android ABIs, runs Python unit tests, then assembles the APK.
 
 - With the configured signing bundle: release APK artifact.
 - Without release signing secrets: debug APK artifact.
@@ -67,12 +78,12 @@ Open **Actions → Build Drezz Local Server Chat** and run the workflow, or push
 A debug APK is for testing. Keep the same release signing key for future install-over updates.
 
 ## Known Beta Limitations
-
+- Rust integration is being expanded incrementally; not every backend operation has moved to native code.
 - Video extraction depends on YouTube/TikTok changing their public site formats; some URLs or formats may fail.
 - HD depends on the source offering a compatible single-file video stream; no FFmpeg merge step is bundled.
 - The terminal refreshes frequently but currently uses short-interval polling rather than a persistent terminal event socket.
 - Host performance, simultaneous clients, download speed and storage capacity depend on the Android device and local network.
-- This is a beta release; test chat, uploads, downloads and server restart behavior before relying on it.
+- This is a beta release; test chat, uploads, downloads, native library loading and server restart behavior before relying on it.
 
 ## License
 
