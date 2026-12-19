@@ -156,7 +156,7 @@ class DownloadManager:
                 )
 
         options = {
-            "format": ("best[ext=mp4]/best" if job.get("quality") == "hd" else "best[height<=720][ext=mp4]/best[ext=mp4]/best"),
+            "format": ("best[ext=mp4]/best[ext=webm]/best" if job.get("quality") == "hd" else "best[height<=720][ext=mp4]/best[height<=720][ext=webm]/best[height<=720]/best"),
             "outtmpl": output_template,
             "noplaylist": True,
             "quiet": True,
@@ -174,6 +174,9 @@ class DownloadManager:
             with yt_dlp.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(url, download=True)
                 title = str(info.get("title") or "video")[:120]
+                extension = str(info.get("ext") or "mp4").lower()
+                if extension not in ("mp4", "webm", "mov", "m4v"):
+                    extension = "mp4"
             candidates = [
                 os.path.join(self.temp_dir, name)
                 for name in os.listdir(self.temp_dir)
@@ -187,10 +190,10 @@ class DownloadManager:
             if size <= 0 or size > MAX_DOWNLOAD_BYTES:
                 raise RuntimeError("Ukuran video tidak diizinkan.")
             class Upload:
-                filename = title + ".mp4"
-                def __init__(self, path):
+                def __init__(self, path, filename):
+                    self.filename = filename
                     self.stream = open(path, "rb")
-            upload = Upload(source)
+            upload = Upload(source, title + "." + extension)
             try:
                 metadata = self.file_store.save(upload)
             finally:
