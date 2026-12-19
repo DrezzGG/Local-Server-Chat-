@@ -10,6 +10,7 @@ sys.path.insert(
 
 from chat_db import ChatDB
 from download_manager import validate_video_url
+from admin_commands import AdminCommands
 
 
 class DownloadUrlTests(unittest.TestCase):
@@ -66,6 +67,27 @@ class ChatDatabaseTests(unittest.TestCase):
         )
         self.assertTrue(self.db.file_allowed("b" * 32, self.bob["user_id"]))
         self.assertFalse(self.db.file_allowed("b" * 32, "unknown-user"))
+
+
+
+class AdminCommandTests(unittest.TestCase):
+    def test_allow_list_and_upload_limit(self):
+        class Store:
+            def __init__(self):
+                self.limit = None
+            def set_limit_mb(self, value):
+                self.limit = value
+
+        with tempfile.TemporaryDirectory() as folder:
+            db = ChatDB(folder)
+            store = Store()
+            admin = AdminCommands(db, store)
+            result = admin.execute("/limit 64")
+            self.assertTrue(result["ok"])
+            self.assertEqual(store.limit, 64)
+            self.assertFalse(admin.execute("python -c print(1)")["ok"])
+            self.assertFalse(admin.execute("/limit -1")["ok"])
+            admin.close()
 
 
 if __name__ == "__main__":
