@@ -43,3 +43,11 @@
 - Only public, non-DRM URLs are supported; no account cookies or access-control bypasses are used.
 - HD availability depends on a compatible single-file source format.
 - Terminal currently uses short-interval HTTP polling rather than a persistent event socket.
+
+
+## Unreleased — v0.9.0 Beta UI refresh
+- Reworked the host dashboard palette with a Material You-inspired dark appearance and a matching light appearance.
+- Added a persistent appearance toggle in the header; the preference survives activity restarts.
+- Refined rounded surfaces, section spacing, status/navigation contrast and the beta version label.
+- Added a shareable device diagnostics report with device model, Android version, ABI, CPU core count, available RAM, server state and port.
+- Kept the UI native and dependency-light for Android 8.0+ compatibility; no third-party source files were copied into the project.
