@@ -93,10 +93,16 @@ class AdminCommandTests(unittest.TestCase):
 
 
 class ChatUiTests(unittest.TestCase):
-    def test_global_room_and_download_help_are_present(self):
+    def test_global_room_and_clean_composer_are_present(self):
         self.assertIn('id="globalPin"', CHAT_HTML)
         self.assertIn('type:"global_message"', CHAT_HTML)
-        self.assertIn("/downloadhd URL", CHAT_HTML)
+        self.assertIn('placeholder="Ketik pesan..."', CHAT_HTML)
+        self.assertNotIn('placeholder="Ketik pesan... (/download', CHAT_HTML)
+
+    def test_keyboard_resize_and_saved_login_are_present(self):
+        self.assertIn("window.visualViewport", CHAT_HTML)
+        self.assertIn('localStorage.getItem("drezz_username")', CHAT_HTML)
+        self.assertIn("username=saved;", CHAT_HTML)
 
 
 if __name__ == "__main__":
