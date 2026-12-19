@@ -44,15 +44,16 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
 
-    private static final int BG = Color.rgb(8, 13, 18);
-    private static final int PANEL = Color.rgb(16, 25, 33);
-    private static final int PANEL_ALT = Color.rgb(21, 32, 41);
-    private static final int BORDER = Color.rgb(37, 55, 67);
-    private static final int CYAN = Color.rgb(0, 217, 255);
-    private static final int GREEN = Color.rgb(0, 235, 155);
-    private static final int MUTED = Color.rgb(137, 157, 169);
-    private static final int RED = Color.rgb(255, 83, 103);
-    private static final int WHITE = Color.WHITE;
+    private static int BG = Color.rgb(12, 16, 24);
+    private static int PANEL = Color.rgb(25, 31, 43);
+    private static int PANEL_ALT = Color.rgb(37, 45, 61);
+    private static int BORDER = Color.rgb(55, 65, 81);
+    private static int CYAN = Color.rgb(166, 198, 255);
+    private static int GREEN = Color.rgb(190, 214, 255);
+    private static int MUTED = Color.rgb(177, 185, 201);
+    private static int RED = Color.rgb(255, 180, 171);
+    private static int WHITE = Color.rgb(239, 241, 249);
+    private boolean lightTheme = false;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
@@ -261,9 +262,14 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
+        lightTheme = getPreferences(MODE_PRIVATE).getBoolean("light_theme", false);
+        applyThemePalette();
         getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
-        getWindow().getDecorView().setSystemUiVisibility(0);
+        getWindow().setNavigationBarColor(PANEL);
+        getWindow().getDecorView().setSystemUiVisibility(
+                lightTheme ? View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0
+        );
 
         root = vertical();
         root.setBackgroundColor(BG);
@@ -302,17 +308,53 @@ public class MainActivity extends Activity {
         branding.addView(title);
         branding.addView(subtitle);
 
-        TextView version = makeText("v0.2", 10, CYAN, true);
+        TextView version = makeText("v0.9 BETA", 10, CYAN, true);
+        version.setPadding(dp(10), dp(7), dp(10), dp(7));
+        version.setBackground(shape(PANEL_ALT, BORDER, 30));
+        version.setOnClickListener(v -> toggleTheme());
+        version.setContentDescription("Switch light or dark appearance");
 
         header.addView(branding, new LinearLayout.LayoutParams(0, -2, 1));
         header.addView(version);
         root.addView(header);
     }
 
+    private void applyThemePalette() {
+        if (lightTheme) {
+            BG = Color.rgb(247, 247, 252);
+            PANEL = Color.rgb(255, 255, 255);
+            PANEL_ALT = Color.rgb(232, 235, 245);
+            BORDER = Color.rgb(218, 222, 235);
+            CYAN = Color.rgb(55, 82, 145);
+            GREEN = Color.rgb(45, 67, 112);
+            MUTED = Color.rgb(92, 99, 117);
+            RED = Color.rgb(179, 38, 30);
+            WHITE = Color.rgb(29, 32, 40);
+        } else {
+            BG = Color.rgb(12, 16, 24);
+            PANEL = Color.rgb(25, 31, 43);
+            PANEL_ALT = Color.rgb(37, 45, 61);
+            BORDER = Color.rgb(55, 65, 81);
+            CYAN = Color.rgb(166, 198, 255);
+            GREEN = Color.rgb(190, 214, 255);
+            MUTED = Color.rgb(177, 185, 201);
+            RED = Color.rgb(255, 180, 171);
+            WHITE = Color.rgb(239, 241, 249);
+        }
+    }
+
+    private void toggleTheme() {
+        lightTheme = !lightTheme;
+        getPreferences(MODE_PRIVATE).edit()
+                .putBoolean("light_theme", lightTheme)
+                .apply();
+        recreate();
+    }
+
     private void buildNavigation() {
         navigation = horizontal();
         navigation.setPadding(dp(7), dp(7), dp(7), dp(7));
-        navigation.setBackgroundColor(PANEL);
+        navigation.setBackground(shape(PANEL, BORDER, 22));
 
         addNavigationItem("MAIN", 0);
         addNavigationItem("TERMINAL", 1);
@@ -324,7 +366,8 @@ public class MainActivity extends Activity {
     private void addNavigationItem(String title, int tab) {
         TextView item = makeText(title, 10, MUTED, true);
         item.setGravity(Gravity.CENTER);
-        item.setPadding(0, dp(13), 0, dp(13));
+        item.setPadding(0, dp(15), 0, dp(15));
+        item.setLetterSpacing(0.03f);
         item.setOnClickListener(v -> showTab(tab));
 
         LinearLayout.LayoutParams params =
@@ -344,8 +387,8 @@ public class MainActivity extends Activity {
             item.setTextColor(selectedTab == i ? GREEN : MUTED);
             item.setBackground(
                     selectedTab == i
-                            ? shape(PANEL_ALT, BORDER, 10)
-                            : shape(Color.TRANSPARENT, 0, 10)
+                            ? shape(PANEL_ALT, BORDER, 18)
+                            : shape(Color.TRANSPARENT, 0, 18)
             );
         }
     }
@@ -921,7 +964,40 @@ public class MainActivity extends Activity {
         addInfo(appCard, "Min Android", "Android 8.0+");
         addInfo(appCard, "Architecture", Build.SUPPORTED_ABIS[0]);
 
+        Button diagnostics = makeButton(
+                "SHARE DEVICE DIAGNOSTICS",
+                CYAN,
+                this::shareDiagnostics
+        );
+        LinearLayout.LayoutParams diagnosticParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(48)
+                );
+        diagnosticParams.setMargins(0, dp(8), 0, 0);
+        appCard.addView(diagnostics, diagnosticParams);
+
         addCard(content, appCard);
+    }
+
+    private void shareDiagnostics() {
+        ActivityManager manager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        if (manager != null) manager.getMemoryInfo(memory);
+
+        String report = "Drezz Local Server-Chat diagnostics\\n"
+                + "Device: " + Build.MANUFACTURER + " " + Build.MODEL + "\\n"
+                + "Android: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")\\n"
+                + "ABI: " + Build.SUPPORTED_ABIS[0] + "\\n"
+                + "CPU cores: " + Runtime.getRuntime().availableProcessors() + "\\n"
+                + "Available RAM: " + formatBytes(memory.availMem) + "\\n"
+                + "Server: " + (ServerService.running ? "running" : "stopped") + "\\n"
+                + "Port: " + ServerService.PORT;
+
+        Intent share = new Intent(Intent.ACTION_SEND);
+        share.setType("text/plain");
+        share.putExtra(Intent.EXTRA_SUBJECT, "Drezz Chat device diagnostics");
+        share.putExtra(Intent.EXTRA_TEXT, report);
+        startActivity(Intent.createChooser(share, "Share diagnostics"));
     }
 
     private void refreshPhoneStatus() {
