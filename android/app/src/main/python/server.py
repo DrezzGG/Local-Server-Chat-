@@ -749,13 +749,6 @@ def create_app(data_dir):
                     )
 
                     send_users()
-                    messages, more = db.history(limit=HISTORY_LIMIT)
-                    client.send({
-                        "type": "history",
-                        "conversation_id": "global",
-                        "messages": messages,
-                        "has_more": more
-                    })
                     continue
 
                 # OPEN PINNED GLOBAL CHAT
