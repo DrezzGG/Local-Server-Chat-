@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.0-beta] — Hybrid Kotlin + Python + Rust foundation
+
+### Added
+- New Rust crate at `native/rust-core`.
+- JNI bridge exposed through the Java `RustCore` helper.
+- Batched FNV-1a checksum utility with a Java fallback when the native library cannot load.
+- Android NDK + Cargo NDK cross-compilation for `armeabi-v7a` and `arm64-v8a`.
+- Rust source regression tests in the Python test suite.
+
+### Improved
+- Android app version updated to `0.9.0-beta`.
+- Gradle packages native libraries from `src/main/jniLibs`.
+- CI builds native Rust libraries before running tests and assembling the APK.
+- Existing Python backend and v0.8 features remain in place to avoid a risky full rewrite.
+
+### Notes
+- FNV-1a is non-cryptographic; it must not be used for security-sensitive verification.
+- Rust functionality is being introduced incrementally. Existing Python operations have not been wholesale replaced.
+- Device-level performance and ABI loading still require testing on physical Android devices.
+
 ## [0.8.0-beta] — Big Update
 
 ### Added
