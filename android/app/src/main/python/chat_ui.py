@@ -617,8 +617,8 @@ $("backBtn").onclick=()=>{
 };
 
 $("attachBtn").onclick=()=>{
- if(!selectedUser){
-  $("uploadStatus").textContent="Pilih percakapan dahulu.";
+ if(!currentConversation){
+  $("uploadStatus").textContent="Pilih ruang chat dahulu.";
   return;
  }
 
@@ -630,7 +630,7 @@ $("attachBtn").onclick=()=>{
 $("fileInput").onchange=()=>{
  const file=$("fileInput").files[0];
 
- if(!file||!selectedUser)return;
+ if(!file||!currentConversation)return;
 
  if(!sessionToken){
   $("uploadStatus").textContent=
@@ -640,7 +640,7 @@ $("fileInput").onchange=()=>{
 
  const form=new FormData();
  form.append("file",file);
- form.append("recipient_id",selectedUser.user_id);
+ form.append("recipient_id",currentConversation==="global"?"global":selectedUser.user_id);
  form.append("session_token",sessionToken);
 
  $("uploadStatus").textContent=
