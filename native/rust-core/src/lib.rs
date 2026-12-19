@@ -2,21 +2,31 @@ use jni::objects::{JByteArray, JClass};
 use jni::sys::jlong;
 use jni::JNIEnv;
 
-/// Fast, non-cryptographic checksum for in-process transfer diagnostics.
-/// Do not use this value for authentication, signatures, or integrity security.
+const MAX_CHECKSUM_BYTES: i32 = 1024 * 1024;
+
+/// Fast, non-cryptographic checksum for small in-memory buffers.
+/// Do not use this value for authentication, signatures, or file integrity.
 #[no_mangle]
 pub extern "system" fn Java_com_drezz_localserverchat_RustCore_nativeChecksum(
     mut env: JNIEnv,
     _class: JClass,
     data: JByteArray,
 ) -> jlong {
+    let length = match env.get_array_length(&data) {
+        Ok(value) => value,
+        Err(_) => return -1,
+    };
+    if length < 0 || length > MAX_CHECKSUM_BYTES {
+        return -1;
+    }
+
     let bytes = match env.convert_byte_array(&data) {
         Ok(value) => value,
         Err(_) => return -1,
     };
 
-    // FNV-1a 64-bit. One JNI call processes the complete byte array to avoid
-    // per-byte JNI overhead.
+    // Process the complete small buffer in one JNI call to avoid per-byte
+    // JNI overhead. Large file streaming belongs in a separate API.
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in bytes {
         hash ^= byte as u8 as u64;
