@@ -50,6 +50,10 @@ header{
  display:flex;flex-direction:column;min-height:0
 }
 .side-head{padding:16px;border-bottom:1px solid var(--line)}
+.global-pin{margin:10px 12px 4px;padding:12px;border:1px solid #087a5b;border-radius:10px;background:#10382f;color:var(--text);display:flex;align-items:center;gap:10px;text-align:left;width:calc(100% - 24px)}
+.global-pin.active{background:#075c48;border-color:var(--green)}
+.global-pin .pin-icon{font-size:20px;color:var(--green)}
+.global-pin small{display:block;color:#a6c9bf;font-size:11px;margin-top:3px}
 .side-head h2{font-size:16px;margin:0 0 12px}
 .search{
  width:100%;padding:11px;
@@ -195,6 +199,7 @@ header{
   <input id="search" class="search"
    placeholder="Cari pengguna..." autocomplete="off">
  </div>
+ <button id="globalPin" class="global-pin" type="button"><span class="pin-icon">◎</span><span><b>CHATGLOBAL</b><small>Ruang publik · pinned</small></span></button>
  <div id="userList" class="user-list">
   <div class="empty">Masuk untuk melihat pengguna.</div>
  </div>
@@ -219,7 +224,7 @@ header{
  <div class="composer">
   <button class="attach" id="attachBtn">＋</button>
   <input id="messageInput" maxlength="2000"
-   placeholder="Ketik pesan..." autocomplete="off">
+   placeholder="Ketik pesan... (/download URL, /downloadhd URL)" autocomplete="off">
   <button class="btn" id="sendBtn">Kirim</button>
  </div>
 
@@ -250,6 +255,7 @@ let username="";
 let myUserId="";
 let sessionToken="";
 let selectedUser=null;
+let currentConversation="global";
 let users=[];
 let reconnectTimer=null;
 let manuallyLeaving=false;
@@ -312,6 +318,7 @@ function handle(data){
 
   send({type:"get_users"});
   send({type:"get_conversations"});
+  openGlobalChat();
   return;
  }
 
@@ -327,8 +334,8 @@ function handle(data){
  }
 
  if(data.type==="history"){
-  if(selectedUser&&data.conversation_id){
-   selectedUser.conversation_id=data.conversation_id;
+  if(data.conversation_id===currentConversation){
+   if(selectedUser)selectedUser.conversation_id=data.conversation_id;
    renderHistory(data.messages||[]);
   }
   return;
@@ -336,27 +343,33 @@ function handle(data){
 
  if(data.type==="message"){
   const message=data.message||data;
-
-  if(selectedUser&&(
-   message.conversation_id===selectedUser.conversation_id||
-   message.sender_id===selectedUser.user_id||
-   message.recipient_id===selectedUser.user_id
-  )){
+  if(message.conversation_id===currentConversation){
    addMessage(message);
   }
-
   send({type:"get_conversations"});
+  return;
+ }
+
+ if(data.type==="download_progress"){
+  const job=data.job||{};
+  if(job.id){
+   $("uploadStatus").textContent=
+    "Downloader: "+(job.title||"Video")+" · "+(job.progress||0)+"%";
+  }
+  return;
+ }
+
+ if(data.type==="download_job"){
+  const job=data.job||{};
+  $("uploadStatus").textContent="Download antrean: "+(job.id||"").slice(0,8);
   return;
  }
 
  if(data.type==="file"){
   const file=data.file||{};
-
-  if(selectedUser&&
-     file.conversation_id===selectedUser.conversation_id){
+  if(file.conversation_id===currentConversation){
    addFile(file);
   }
-
   send({type:"get_conversations"});
   return;
  }
@@ -427,11 +440,28 @@ function renderUsers(){
  });
 }
 
+function openGlobalChat(){
+ selectedUser=null;
+ currentConversation="global";
+ $("app").classList.add("chat-open");
+ $("globalPin").classList.add("active");
+ $("chatName").textContent="CHATGLOBAL";
+ $("chatAvatar").textContent="◎";
+ $("chatStatus").textContent="Ruang publik · semua pengguna";
+ $("messages").textContent="";
+ messageIds=Object.create(null);
+ fileIds=Object.create(null);
+ send({type:"open_global"});
+ renderUsers();
+}
+
 function openConversation(user){
  selectedUser={
   ...user,
   conversation_id:null
  };
+ currentConversation=null;
+ $("globalPin").classList.remove("active");
 
  $("app").classList.add("chat-open");
  $("chatName").textContent=user.username;
@@ -556,18 +586,20 @@ function sendMessage(){
  const input=$("messageInput");
  const value=input.value.trim();
 
- if(!value||!selectedUser)return;
+ if(!value||!currentConversation)return;
 
- if(send({
-  type:"private_message",
-  recipient_id:selectedUser.user_id,
-  text:value
+ const payload=currentConversation==="global"
+  ?{type:"global_message",text:value}
+  :{type:"private_message",recipient_id:selectedUser.user_id,text:value};
+
+ if(send(payload
  })){
   input.value="";
  }
 }
 
 $("sendBtn").onclick=sendMessage;
+$("globalPin").onclick=openGlobalChat;
 
 $("messageInput").addEventListener("keydown",event=>{
  if(event.key==="Enter"){
