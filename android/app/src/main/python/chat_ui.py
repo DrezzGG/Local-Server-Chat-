@@ -334,8 +334,11 @@ function handle(data){
  }
 
  if(data.type==="history"){
-  if(data.conversation_id===currentConversation){
-   if(selectedUser)selectedUser.conversation_id=data.conversation_id;
+  if(selectedUser&&data.conversation_id){
+   selectedUser.conversation_id=data.conversation_id;
+   currentConversation=data.conversation_id;
+   renderHistory(data.messages||[]);
+  }else if(data.conversation_id==="global"&&currentConversation==="global"){
    renderHistory(data.messages||[]);
   }
   return;
@@ -592,8 +595,7 @@ function sendMessage(){
   ?{type:"global_message",text:value}
   :{type:"private_message",recipient_id:selectedUser.user_id,text:value};
 
- if(send(payload
- })){
+ if(send(payload)){
   input.value="";
  }
 }
