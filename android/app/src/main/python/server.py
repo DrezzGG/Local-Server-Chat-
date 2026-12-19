@@ -506,22 +506,25 @@ def create_app(data_dir):
 
         recipient_id = request.form.get("recipient_id", "")
 
-        if not db.get_user(recipient_id):
-            return jsonify(
-                ok=False,
-                error="Penerima tidak ditemukan."
-            ), 404
+        if recipient_id == "global":
+            conversation_id = "global"
+        else:
+            if not db.get_user(recipient_id):
+                return jsonify(
+                    ok=False,
+                    error="Penerima tidak ditemukan."
+                ), 404
 
-        conversation_id = db.get_or_create_conversation(
-            sender_id,
-            recipient_id
-        )
+            conversation_id = db.get_or_create_conversation(
+                sender_id,
+                recipient_id
+            )
 
-        if not conversation_id:
-            return jsonify(
-                ok=False,
-                error="Percakapan tidak valid."
-            ), 400
+            if not conversation_id:
+                return jsonify(
+                    ok=False,
+                    error="Percakapan tidak valid."
+                ), 400
 
         uploaded = request.files.get("file")
 
@@ -565,8 +568,11 @@ def create_app(data_dir):
                 "file": saved
             }
 
-            hub.send_to_user(sender_id, payload)
-            hub.send_to_user(recipient_id, payload)
+            if conversation_id == "global":
+                hub.broadcast(payload)
+            else:
+                hub.send_to_user(sender_id, payload)
+                hub.send_to_user(recipient_id, payload)
 
             return jsonify(
                 ok=True,
