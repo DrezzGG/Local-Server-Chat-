@@ -6,6 +6,7 @@ package com.drezz.localserverchat;
  */
 public final class RustCore {
     private static final boolean AVAILABLE;
+    private static final int MAX_CHECKSUM_BYTES = 1024 * 1024;
 
     static {
         boolean loaded;
@@ -26,15 +27,21 @@ public final class RustCore {
     }
 
     /**
-     * Returns a non-cryptographic FNV-1a checksum, or -1 if native code is
-     * unavailable or the input could not be processed.
+     * Computes a non-cryptographic FNV-1a checksum for small in-memory buffers.
+     * This is not a file-integrity or security primitive.
      */
     public static long checksum(byte[] data) {
         if (data == null) {
             throw new IllegalArgumentException("Data tidak boleh null");
         }
+        if (data.length > MAX_CHECKSUM_BYTES) {
+            throw new IllegalArgumentException("Buffer checksum maksimal 1 MiB");
+        }
         if (AVAILABLE) {
-            return nativeChecksum(data);
+            long result = nativeChecksum(data);
+            if (result != -1) {
+                return result;
+            }
         }
 
         long hash = 0xcbf29ce484222325L;
