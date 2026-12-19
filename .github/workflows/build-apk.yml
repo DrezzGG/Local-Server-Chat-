@@ -47,17 +47,22 @@ jobs:
         with:
           targets: aarch64-linux-android, armv7-linux-androideabi
 
+      - name: Test Rust core
+        working-directory: native/rust-core
+        run: cargo test
+
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
       - name: Build Rust Android libraries
+        working-directory: native/rust-core
         run: |
           cargo ndk \
             --target aarch64-linux-android \
             --target armv7-linux-androideabi \
             --platform 26 \
-            --out android/app/src/main/jniLibs \
-            build --manifest-path native/rust-core/Cargo.toml --release
+            --out ../../android/app/src/main/jniLibs \
+            build --release
 
       - name: Run backend unit tests
         env:
